@@ -1,0 +1,163 @@
+Your screenshots confirm that the required routing references for the new pipelines are present in both updated parent pipelines, `beats-filebeat` and `sqs-input`.
+
+You have completed the local review loop for the six new processing pipelines as well.
+
+## **1. Parent and child routing verification**
+
+| Parent pipeline | Destination                    | Line | Status  |
+| --------------- | ------------------------------ | ---- | ------- |
+| beats-filebeat  | beats-cds-logs                 | 113  | Present |
+| beats-filebeat  | beats-power-bi                 | 116  | Present |
+| beats-filebeat  | beats-s3-output                | 158  | Present |
+| sqs-input       | sqs-aws-glue-logs              | 226  | Present |
+| sqs-input       | sqs-aws-fsx                    | 235  | Present |
+| sqs-input       | sqs-aws-eks-control-plane-logs | 238  | Present |
+| sqs-input       | sqs-aws-guardduty-logs         | 241  | Present |
+
+The eighth new pipeline, `sqs-common-integration-output`, is a downstream destination used by the EKS and GuardDuty processing pipelines, as identified in your earlier screenshots.
+
+## **2. Expected routing architecture**
+
+Relevant new routing paths, based on your screenshots. Runtime availability still needs verification.
+
+## **3. Check two additional routing dependencies**
+
+I also noticed these two destinations in your `sqs-input` pipeline:
+
+```
+pipeline { send_to => "sqs-threat-intel-abuse-misp" }
+```
+
+```
+pipeline { send_to => "sqs-ip-list" }
+```
+
+Neither appeared as a pipeline ID in our original missing-pipeline list. They may be addresses registered by other pipelines.
+
+Execute:
+
+```
+cd ~/lma-pipeline-comparison
+
+grep -nE 'address.*(sqs-threat-intel-abuse-misp|sqs-ip-list)' \
+dev-pipelines/*.conf \
+updated-dev-pipelines/*.conf
+```
+
+Also compare whether these routing references already existed in DEV:
+
+```
+grep -nE 'sqs-threat-intel-abuse-misp|sqs-ip-list' \
+dev-pipelines/sqs-input.conf \
+updated-dev-pipelines/sqs-input.conf
+```
+
+If no receiving address is found, investigate before deploying `sqs-input`.
+
+Logstash can block upstream event processing when a downstream pipeline is unavailable. Both pipelines must also run within the same Logstash instance for internal pipeline-to-pipeline communication.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Logstash+1
+
+
+
+## **4. Validate all 33 candidate configurations**
+
+Check whether any Com-LMA Elasticsearch hostnames remain:
+
+```
+grep -niE 'elastic\.lm\.com\.' \
+updated-dev-pipelines/*.conf
+```
+
+Check all Elasticsearch hosts:
+
+```
+grep -nE 'hosts[[:space:]]*=>' \
+updated-dev-pipelines/*.conf
+```
+
+Check AWS bucket and queue configurations:
+
+```
+grep -nE 'bucket[[:space:]]*=>|queue[[:space:]]*=>|role_arn[[:space:]]*=>' \
+updated-dev-pipelines/*.conf
+```
+
+Verify that `beats-squid-logs` remains excluded:
+
+```
+if [ -f updated-dev-pipelines/beats-squid-logs.conf ]; then
+    echo "WARNING: Pipeline included"
+else
+    echo "OK: beats-squid-logs excluded"
+fi
+```
+
+The existing routing to `beats-squid-logs` can remain, provided it is unchanged from the original DEV configuration.
+
+**Important:** If the Non-LMA S3 bucket configuration is still unconfirmed, do not deploy `beats-s3-output` or activate the new routing to it in `beats-filebeat`.
+
+## **5. Recommended deployment order**
+
+Once the destination configurations and dependencies are validated, deploy in the following order.
+
+| Batch | Pipelines                                                                       |
+| ----- | ------------------------------------------------------------------------------- |
+| 1     | `beats-s3-output`, `sqs-common-integration-output`                              |
+| 2     | Six new processing pipelines                                                    |
+| 3     | Existing downstream output and processing pipeline updates, in dependency order |
+| 4     | `sqs-input`, `beats-filebeat` and other upstream routing updates                |
+| 5     | Runtime validation and ingestion testing                                        |
+
+Take a pre-change Non-LMA snapshot before executing any PUT requests. Verify that each downstream pipeline is actually loaded by Logstash before activating its upstream routing.
+
+## **6. Check the existing snapshot repository**
+
+You can now start preparing for the deployment.
+
+Execute these read-only APIs in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /
+```
+
+```
+GET /_snapshot/_all
+```
+
+```
+GET /_features
+```
+
+Also check the Logstash configuration index:
+
+```
+GET /_cat/indices/.logstash*?v&expand_wildcards=all
+```
+
+Access to the system index may be restricted depending on your Elasticsearch version and permissions.
+
+## **7. Current IBM LMA-3785 progress**
+
+| Activity                                    | Status                |
+| ------------------------------------------- | --------------------- |
+| PROD and DEV comparison                     | Completed             |
+| 25 existing pipeline updates                | Prepared locally      |
+| 8 new pipeline configurations               | Available locally     |
+| Parent routing references                   | Identified            |
+| beats-squid-logs                            | On hold               |
+| Additional routing dependency checks        | Pending               |
+| S3 and Elasticsearch destination validation | Confirmation required |
+| Pre-change snapshot                         | Pending               |
+| Generate PUT requests                       | Pending               |
+| Deploy 33 candidate pipelines               | Pending               |
+| Validate 66 total pipelines                 | Pending               |
+| Final snapshot                              | Pending               |
+| Startup object library update               | Pending               |
+| Raise MR                                    | Pending               |
+
+**Next steps:** Complete the routing and destination checks in Steps 3 and 4, and retrieve the snapshot repository details in Step 6. We can then generate complete Dev Tools PUT requests automatically for the reviewed pipelines.
+
+The screenshots confirm the routing references are present, but do not yet establish that every destination is correctly configured or operational.
