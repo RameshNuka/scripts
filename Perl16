@@ -1,0 +1,212 @@
+The `snapshot_missing_exception` is coming from the existing `s3_repo_com_data_backups` repository when you execute:
+
+```
+GET /_cat/snapshots?v
+```
+
+This command queries all registered snapshot repositories, including the historical Com-LMA repositories.
+
+**It does not necessarily mean that your Non-LMA Logstash snapshot repository has a problem.** We should query the dedicated Logstash repository separately instead.
+
+## **1. Non-LMA environment details confirmed**
+
+Based on your screenshots:
+
+| Component              | Configuration                                |
+| ---------------------- | -------------------------------------------- |
+| Environment            | IBM Non-LMA DEV                              |
+| Elasticsearch version  | 8.19.24                                      |
+| Installation type      | RPM                                          |
+| Snapshot repository    | `s3_repo_logstash_pipelines`                 |
+| Repository type        | S3                                           |
+| S3 bucket              | `sg-ssd-non-lma-elastic-core-system-backups` |
+| Base path              | `non-logstash-pipelines`                     |
+| S3 client              | `lma`                                        |
+| AWS region             | `eu-west-2`                                  |
+| Server-side encryption | Enabled                                      |
+| Logstash feature state | `logstash_management`                        |
+
+The important finding is that your Elasticsearch cluster already has a dedicated snapshot repository for Logstash pipelines and the correct feature state is `logstash_management`, not `logstash`.
+
+There is no need to create a new repository or modify the existing Com-LMA repositories.
+
+## **2. Check only the Logstash snapshot repository**
+
+Execute the following in **Non-LMA Kibana Dev Tools**.
+
+```
+GET /_cat/snapshots/s3_repo_logstash_pipelines?v
+```
+
+Also execute:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/_all
+```
+
+These requests exclude the historical Com-LMA repositories that generated the earlier exceptions. Elasticsearch returns an error when any repository included in a CAT snapshots request fails.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API documentation (v8)+1
+
+
+
+If both requests succeed, proceed to Step 3.
+
+If you still receive `snapshot_missing_exception` against `s3_repo_logstash_pipelines`, stop before creating the snapshot and investigate that repository separately.
+
+## **3. Verify the Logstash snapshot repository**
+
+```
+POST /_snapshot/s3_repo_logstash_pipelines/_verify
+```
+
+Expected response structure:
+
+```
+{
+  "nodes": {
+    "<node_id>": {
+      "name": "<node_name>"
+    }
+  }
+}
+```
+
+This verifies repository accessibility and checks for common repository configuration problems. It does not change the repository settings, although it performs repository verification operations and requires the `manage` cluster privilege.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API docs (v8)+1
+
+
+
+## **4. Verify existing Logstash pipelines**
+
+Your `_cat/indices/.logstash*` request returned an empty table. This could be due to system-index access restrictions.
+
+Instead, confirm the existing centrally managed pipeline configurations using:
+
+```
+GET /_logstash/pipeline?filter_path=*.pipeline_metadata
+```
+
+You should still have your original 58 Non-LMA pipelines, assuming no changes have been made since your export.
+
+In Elasticsearch 8.x, system indices must be backed up through their associated feature states.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **5. Create the pre-change Logstash snapshot**
+
+Once the repository checks succeed and you confirm that you are connected to your Non-LMA DEV environment, execute this API.
+
+**Copy-and-paste command:**
+
+```
+PUT /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-pre-lma-3785-2026-11-30?wait_for_completion=true
+{
+  "indices": "-*",
+  "include_global_state": false,
+  "feature_states": [
+    "logstash_management"
+  ],
+  "ignore_unavailable": false,
+  "partial": false,
+  "metadata": {
+    "ticket": "LMA-3785",
+    "environment": "non-lma",
+    "description": "Logstash pipeline backup before synchronisation with Com-LMA"
+  }
+}
+```
+
+### **Explanation of snapshot parameters**
+
+| Parameter                     | Purpose                                                                 |
+| ----------------------------- | ----------------------------------------------------------------------- |
+| `indices: "-*"`               | Excludes regular indices and data streams                               |
+| `include_global_state: false` | Excludes global cluster configuration                                   |
+| `logstash_management`         | Includes Logstash centralized pipeline storage                          |
+| `ignore_unavailable: false`   | Prevents silently ignoring unavailable requested indices                |
+| `partial: false`              | Prevents partial snapshots when required primary shards are unavailable |
+| `wait_for_completion: true`   | Waits for snapshot completion                                           |
+
+This request is designed to back up Logstash pipeline storage without backing up the entire Elasticsearch cluster.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **6. Validate the snapshot**
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-pre-lma-3785-2026-11-30
+```
+
+For a cleaner response:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-pre-lma-3785-2026-11-30?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards,snapshots.failures
+```
+
+Confirm the following:
+
+Snapshot state: **SUCCESS**
+
+Feature state: **logstash_management**
+
+Logstash system index included
+
+Failed shards: **0**
+
+Total shards: **Greater than 0**
+
+Do not consider the backup valid if it reports `SUCCESS` but contains no Logstash system index or shards.
+
+## **7. Why the other repositories are failing**
+
+Your screenshots show several Com-LMA repositories registered in Non-LMA with `readonly: true`.
+
+The missing snapshot errors refer to historical snapshots from 2020 and 2021. Possible reasons include stale repository metadata, missing S3 objects or previous retention operations. The exact cause cannot be established from the screenshots alone.
+
+For LMA-3785, do not:
+
+- Delete the historical snapshots.
+- Modify the Com-LMA repositories.
+- Change S3 repository permissions.
+- Unregister existing repositories.
+- Run repository cleanup.
+
+Record this as a separate repository issue for the team.
+
+## **8. Final implementation plan**
+
+| Activity                                  | Status           |
+| ----------------------------------------- | ---------------- |
+| PROD and DEV pipeline comparison          | Completed        |
+| 25 existing pipeline updates              | Prepared locally |
+| 8 new pipeline candidates                 | Prepared locally |
+| Non-LMA Elasticsearch hostname validation | Completed        |
+| beats-squid-logs exclusion                | Completed        |
+| Snapshot repository identification        | Completed        |
+| Logstash feature state identification     | Completed        |
+| Repository verification                   | Next step        |
+| Pre-change snapshot                       | Next step        |
+| S3 output bucket confirmation             | Pending          |
+| Generate bulk PUT requests                | Pending          |
+| Deploy approved pipelines                 | Pending          |
+| Validate ingestion                        | Pending          |
+| Final Logstash snapshot                   | Pending          |
+| Startup object library MR                 | Pending          |
+
+**For now, execute Steps 2 and 3 first.** If both are successful, create the pre-change snapshot using Step 5 and validate it using Step 6.
+
+After securing the backup, the next activity is generating the complete PUT requests from your `updated-dev-pipelines` directory for the 25 existing updates and eight new pipeline candidates, excluding any pipelines with unresolved S3 or routing dependencies.
