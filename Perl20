@@ -1,0 +1,159 @@
+Batch 3 reload validation looks successful. Your screenshots show successful individual pipeline reloads, with no errors for the four fully visible pipelines. The previous node-level check also confirmed 13 successful reloads and zero failures.
+
+### 1\. Batch 3 validation results
+
+| Pipeline              | Successes | Failures | Reload time (UTC) |
+| --------------------- | --------- | -------- | ----------------- |
+| beats-db2-logs*       | 1         | —        | 18:35:45          |
+| beats-dell-boomi-logs | 1         | 0        | 18:36:41          |
+| beats-gitlab-logs     | 1         | 0        | 18:36:43          |
+| beats-jenkins-logs    | 1         | 0        | 18:36:58          |
+| beats-sftp-logs       | 1         | 0        | 18:37:08          |
+
+\*The first result is partially cropped. Confirm `beats-db2-logs` individually before proceeding.
+
+### 2\. Overall IBM LMA-3785 progress
+
+### 13 / 33
+
+39% deployed
+
+Successful reloads
+
+### 13
+
+Failed reloads
+
+### 0
+
+Existing updates remaining
+
+### 12
+
+New pipelines remaining
+
+### 8
+
+### 3\. Next activity — Batch 4
+
+Prepare the following 10 existing pipelines.
+
+Batch 4 deployment tracker
+
+0/10 deployed
+
+beats-auditbeat-output
+
+beats-packetbeat-output
+
+beats-winlogbeat-output
+
+beats-auditbeat
+
+beats-elastic-agent
+
+sqs-active-directory
+
+sqs-aws-cloudtrail
+
+sqs-aws-load-balancer
+
+sqs-aws-waf
+
+sqs-iacx-environment-tracking
+
+### 4\. Generate all 10 PUT requests
+
+Execute on your Mac terminal:
+
+```bash
+cd ~/lma-pipeline-comparison
+
+cp generate_batch3_requests.pl generate_batch4_requests.pl
+
+mkdir -p devtools-batch4-requests
+
+open -a "Visual Studio Code" generate_batch4_requests.pl
+```
+
+Replace the pipeline list with:
+
+```perl
+my @pipelines = qw(
+    beats-auditbeat-output
+    beats-packetbeat-output
+    beats-winlogbeat-output
+    beats-auditbeat
+    beats-elastic-agent
+    sqs-active-directory
+    sqs-aws-cloudtrail
+    sqs-aws-load-balancer
+    sqs-aws-waf
+    sqs-iacx-environment-tracking
+);
+```
+
+Change the output directory reference:
+
+```perl
+my $file = "devtools-batch4-requests/$id.txt";
+```
+
+Save and execute:
+
+```bash
+echo "$DEV_USER"
+
+perl generate_batch4_requests.pl
+
+ls -lrt devtools-batch4-requests/
+```
+
+### 5\. Pre-deployment checks
+
+Check for production hostnames:
+
+```bash
+grep -niE 'elastic\.lm\.com\.' devtools-batch4-requests/*.txt
+```
+
+Check routing and destination changes:
+
+```bash
+for file in devtools-batch4-requests/*.txt
+do
+    pipeline=$(basename "$file" .txt)
+    echo "===== $pipeline ====="
+    diff -u "dev-pipelines/$pipeline.conf" "updated-dev-pipelines/$pipeline.conf" | grep -E '^[+-].*(send_to|address|hosts|bucket|queue|pipeline[[:space:]]*=>)'
+done
+```
+
+Review the results before deployment, particularly the output pipelines and any new downstream references.
+
+### 6\. Remaining deployment schedule
+
+| Batch                      | Count | Status                |
+| -------------------------- | ----- | --------------------- |
+| Batch 1                    | 3     | Deployed              |
+| Batch 2                    | 5     | Reload validated      |
+| Batch 3                    | 5     | Node reload validated |
+| Batch 4 — Existing updates | 10    | Next activity         |
+| Batch 5 — New outputs      | 2     | Pending               |
+| Batch 6 — New processing   | 6     | Pending               |
+| Batch 7 — Parent routing   | 2     | Pending               |
+
+After successful Batch 4 deployment, the expected reload count is:
+
+```json
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 23
+}
+```
+
+This assumes no unrelated reloads or service restarts.
+
+Continue to hold back `beats-squid-logs`, `beats-s3-output`, `beats-filebeat` and `sqs-input` until their respective outstanding dependencies are resolved.
+
+For now, generate the Batch 4 requests and share the pre-deployment check results. End-to-end ingestion validation is still required, even though the configuration reloads are successful.
