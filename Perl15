@@ -1,0 +1,189 @@
+Your validation results look good for the Elasticsearch host configurations. However, there are **two outstanding items to resolve before deploying the 33 pipeline configurations into IBM Non-LMA**.
+
+## **1. Validation results**
+
+| Validation                               | Result                              |
+| ---------------------------------------- | ----------------------------------- |
+| Com-LMA Elasticsearch hostnames          | No matches found                    |
+| Non-LMA Elasticsearch hostnames          | Correct format in displayed results |
+| `sqs-common-integration-output` hostname | Corrected                           |
+| `beats-squid-logs` exclusion             | Confirmed                           |
+| New parent/child routing references      | Present locally                     |
+| Existing threat-intel routing            | Requires verification               |
+| S3 bucket configuration                  | Requires confirmation               |
+| Pre-change snapshot                      | Pending                             |
+| Deployment                               | Pending                             |
+
+All the Elasticsearch hosts displayed in your screenshot follow the Non-LMA convention:
+
+```
+hosts => ["${CLUSTER_ABV}.elastic.lm.non.sss.int:9200"]
+```
+
+No known Com-LMA Elasticsearch hostname was found by your search. This is a good result, although it does not validate every external destination or credential.
+
+## **2. Threat-intel and IP-list routing**
+
+Your screenshot confirms that both of these routing references already existed in Non-LMA before your changes.
+
+| Routing destination           | Original DEV | Updated DEV |
+| ----------------------------- | ------------ | ----------- |
+| `sqs-threat-intel-abuse-misp` | Line 185     | Line 205    |
+| `sqs-ip-list`                 | Line 188     | Line 208    |
+
+However, the search for their corresponding receiving addresses returned no results.
+
+These are **pre-existing routing references, not newly introduced by your changes**.
+
+I recommend retaining them and recording the finding for your team. Before deploying `sqs-input`, confirm whether these addresses are registered elsewhere or whether this is an existing configuration issue.
+
+Logstash upstream processing can become blocked if a downstream pipeline is unavailable.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Logstash
+
+
+
+## **3. Outstanding S3 bucket configuration**
+
+The `beats-s3-output` pipeline still contains hardcoded buckets for the following stages:
+
+| Stage prefix | Action |
+| ------------ | ------ |
+| devstage     | Verify |
+| tststage     | Verify |
+| comstage     | Verify |
+| ppestage     | Verify |
+| prdstage     | Verify |
+| prodstage    | Verify |
+| nonprodstage | Verify |
+| extstage     | Verify |
+
+All these bucket names appear to use the same numeric suffix. We cannot confirm from the screenshot whether they are authorised destinations for Non-LMA.
+
+Check whether the original DEV pipelines contain any S3 output configurations:
+
+```
+cd ~/lma-pipeline-comparison
+
+grep -nE '^[[:space:]]*bucket[[:space:]]*=>' \
+dev-pipelines/*.conf
+```
+
+Also check:
+
+```
+grep -nE '^[[:space:]]*s3[[:space:]]*\{' \
+dev-pipelines/*.conf
+```
+
+If there are no results, confirm the correct S3 buckets and IAM permissions with your team.
+
+**Do not deploy&#x20;**`beats-s3-output`**&#x20;or activate its new route in&#x20;**`beats-filebeat`**&#x20;until this is confirmed.**
+
+## **4. Next activity — prepare the Non-LMA snapshot**
+
+You can proceed with snapshot preparation while the S3 configuration is being confirmed.
+
+Execute the following in **Non-LMA Kibana Dev Tools only**.
+
+### **Check Elasticsearch version**
+
+```
+GET /
+```
+
+### **Check snapshot repositories**
+
+```
+GET /_snapshot/_all
+```
+
+### **Check available feature states**
+
+```
+GET /_features
+```
+
+### **Check Logstash configuration index**
+
+```
+GET /_cat/indices/.logstash*?v&expand_wildcards=all
+```
+
+### **Check existing snapshot history**
+
+```
+GET /_cat/snapshots?v
+```
+
+For Elasticsearch 8.x and later, system indices are backed up through feature states. We should check your Elasticsearch version and existing snapshot mechanism before creating the Logstash backup.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic Docs+1
+
+
+
+## **5. Current deployment scope**
+
+Existing pipeline updates
+
+# **25**
+
+New pipeline candidates
+
+# **8**
+
+Total deployment candidates
+
+# **33**
+
+Expected final DEV inventory
+
+# **66**
+
+`beats-squid-logs` remains on hold.
+
+## **6. Remaining implementation checklist**
+
+**IBM LMA-3785 tracker**
+
+6/16
+
+Compare PROD and DEV pipelines
+
+Prepare 25 existing pipeline updates
+
+Prepare eight new pipeline candidates
+
+Check Non-LMA Elasticsearch hosts
+
+Exclude beats-squid-logs
+
+Identify new parent/child routing
+
+Confirm S3 bucket configuration
+
+Verify existing threat-intel routing
+
+Validate configurations and pipeline dependencies
+
+Take pre-change snapshot
+
+Generate 33 candidate PUT requests using Perl
+
+Deploy approved pipelines through DEV Dev Tools
+
+Validate Logstash execution and ingestion
+
+Take final Logstash snapshot
+
+Update startup object library
+
+Raise MR for LMA-3785
+
+**My recommendation now:** Execute the S3 checks in Step 3 and the snapshot GET APIs in Step 4.
+
+Once the snapshot repository is identified, we can prepare the pre-change backup and generate the complete PUT requests from your `updated-dev-pipelines` folder using Perl. There is no need to manually copy and create all 33 pipelines individually in Kibana.
