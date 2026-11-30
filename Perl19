@@ -1,0 +1,238 @@
+**Batch 2 has been successfully deployed and reloaded in IBM Non-LMA DEV.** Your screenshots confirm that all five pipelines have reloaded successfully without any configuration failures.
+
+## **1. Deployment validation results**
+
+# **GREEN**
+
+Logstash node status
+
+Successful reloads
+
+# **8**
+
+Failed reloads
+
+# **0**
+
+| Pipeline           | Reloads | Failures | Last successful reload (UTC) |
+| ------------------ | ------- | -------- | ---------------------------- |
+| beats-apm          | 1       | 0        | 18:00:57                     |
+| beats-doc-man-logs | 1       | 0        | 18:01:04                     |
+| beats-privacyidea  | 1       | 0        | 18:01:29                     |
+| beats-was-logs     | 1       | 0        | 18:01:49                     |
+| beats-winlogbeat   | 1       | 0        | 18:02:01                     |
+
+All five pipelines also report `last_error: null` and `last_failure_timestamp: null`.
+
+Keep these screenshots as deployment evidence for LMA-3785. Successful reloads confirm that Logstash accepted the configurations, although end-to-end data ingestion testing is still required.
+
+## **2. Overall deployment progress**
+
+# **8 / 33**
+
+24% deployed
+
+# **3**
+
+**Batch 1 – Pilot pipelines**
+
+Deployed
+
+# **5**
+
+**Batch 2 – Filter updates**
+
+Reload validated
+
+# **17**
+
+**Remaining existing updates**
+
+Pending
+
+# **8**
+
+**New pipeline creations**
+
+Pending
+
+## **3. Batch 3 — Next five existing pipelines**
+
+I recommend continuing with five existing processing pipelines while the new S3 destination configuration is being confirmed.
+
+| Pipeline                | Action |
+| ----------------------- | ------ |
+| `beats-db2-logs`        | Update |
+| `beats-gitlab-logs`     | Update |
+| `beats-jenkins-logs`    | Update |
+| `beats-sftp-logs`       | Update |
+| `beats-dell-boomi-logs` | Update |
+
+Before deployment, confirm that any changed routing references point to existing, running downstream pipelines.
+
+## **4. Generate Batch 3 PUT requests**
+
+Execute on your **Mac terminal**, not the EC2 server.
+
+```
+cd ~/lma-pipeline-comparison
+
+cp generate_batch2_requests.pl generate_batch3_requests.pl
+
+mkdir -p devtools-batch3-requests
+```
+
+Open the new script:
+
+```
+open -a "Visual Studio Code" generate_batch3_requests.pl
+```
+
+### **Change 1 — Pipeline list**
+
+Replace the existing `@pipelines` block with:
+
+```
+my @pipelines = qw(
+    beats-db2-logs
+    beats-gitlab-logs
+    beats-jenkins-logs
+    beats-sftp-logs
+    beats-dell-boomi-logs
+);
+```
+
+### **Change 2 — Output directory**
+
+Replace the output directory reference with:
+
+```
+my $file = "devtools-batch3-requests/$id.txt";
+```
+
+Save using **Command + S**.
+
+### **Generate the requests**
+
+```
+echo "$DEV_USER"
+
+perl generate_batch3_requests.pl
+
+ls -lrt devtools-batch3-requests/
+```
+
+### **Verify production hostnames**
+
+```
+grep -niE 'elastic\.lm\.com\.' \
+devtools-batch3-requests/*.txt
+```
+
+Expected: No results.
+
+Also review any new routing or external destinations:
+
+```
+for pipeline in \
+beats-db2-logs \
+beats-gitlab-logs \
+beats-jenkins-logs \
+beats-sftp-logs \
+beats-dell-boomi-logs
+do
+    echo "===== $pipeline ====="
+
+    diff -u \
+    "dev-pipelines/$pipeline.conf" \
+    "updated-dev-pipelines/$pipeline.conf" \
+    | grep -E '^[+-].*(send_to|address|hosts|bucket|queue)'
+done
+```
+
+## **5. Deploy Batch 3**
+
+Open the generated files:
+
+```
+open -a "Visual Studio Code" devtools-batch3-requests/
+```
+
+Confirm that the live configurations have not changed since your original export. Then execute each reviewed PUT request in **Non-LMA Kibana Dev Tools only**.
+
+**Batch 3 deployment tracker**
+
+0/5 deployed
+
+beats-db2-logs
+
+beats-gitlab-logs
+
+beats-jenkins-logs
+
+beats-sftp-logs
+
+beats-dell-boomi-logs
+
+## **6. Validate Batch 3**
+
+Execute on your **Logstash EC2 server**:
+
+```
+curl --noproxy 172.25.183.115 -sS \
+'http://172.25.183.115:9600/_node/stats/reloads?pretty'
+```
+
+Expected result after five successful reloads, assuming no other reload activity or restart:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 13
+}
+```
+
+Validate individual pipelines:
+
+```
+for pipeline in \
+beats-db2-logs \
+beats-gitlab-logs \
+beats-jenkins-logs \
+beats-sftp-logs \
+beats-dell-boomi-logs
+do
+    echo "===== $pipeline ====="
+
+    curl --noproxy 172.25.183.115 -fsS \
+    "http://172.25.183.115:9600/_node/stats/pipelines/$pipeline?pretty" \
+    | grep -A 6 '"reloads"'
+
+    echo ""
+done
+```
+
+## **7. Remaining deployment plan**
+
+| Batch     | Scope                           | Count  | Status           |
+| --------- | ------------------------------- | ------ | ---------------- |
+| Batch 1   | Pilot pipelines                 | 3      | Deployed         |
+| Batch 2   | Filter pipelines                | 5      | Reload validated |
+| Batch 3   | Existing processing pipelines   | 5      | Next             |
+| Batch 4   | Other existing pipeline updates | 10     | Pending          |
+| Batch 5   | New output pipelines            | 2      | Pending          |
+| Batch 6   | New processing pipelines        | 6      | Pending          |
+| Batch 7   | Parent routing pipelines        | 2      | Pending          |
+| **Total** |                                 | **33** |                  |
+
+**Continue to exclude the following until their dependencies are resolved:**
+
+- `beats-squid-logs` — pending team discussion.
+- `beats-s3-output` — pending S3 bucket confirmation.
+- `beats-filebeat` — new downstream dependencies.
+- `sqs-input` — downstream routing verification.
+
+I have intentionally selected existing processing pipelines for Batch 3 instead of introducing new pipelines immediately. Their complete configurations still require final dependency review.
+
+No Logstash restart is required.
