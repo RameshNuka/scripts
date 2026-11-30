@@ -1,0 +1,207 @@
+Worked for 39s
+
+Your Batch 4 requests have been generated successfully. However, the pre-deployment checks have identified three additional pipelines that depend on `beats-s3-output`.
+
+We should split Batch 4 into two groups rather than deploying all ten pipelines immediately.
+
+### 1\. Batch 4 validation results
+
+| Pipeline                      | Finding                      | Action               |
+| ----------------------------- | ---------------------------- | -------------------- |
+| beats-auditbeat-output        | New S3 routing               | Hold                 |
+| beats-packetbeat-output       | New S3 routing               | Hold                 |
+| beats-winlogbeat-output       | New S3 routing               | Hold                 |
+| beats-auditbeat               | No matching routing changes  | Proceed after review |
+| beats-elastic-agent           | No matching routing changes  | Proceed after review |
+| sqs-active-directory          | No matching routing changes  | Proceed after review |
+| sqs-aws-cloudtrail            | Bucket field mapping changes | Proceed after review |
+| sqs-aws-load-balancer         | No matching routing changes  | Proceed after review |
+| sqs-aws-waf                   | No matching routing changes  | Proceed after review |
+| sqs-iacx-environment-tracking | No matching routing changes  | Proceed after review |
+
+The production Elasticsearch hostname check returned no results, which is good.
+
+### 2\. Why three pipelines should be held back
+
+The following new output routing has been added to all three output pipelines:
+
+```ruby
+pipeline {
+    send_to => "beats-s3-output"
+}
+```
+
+However, `beats-s3-output` has not yet been created in Non-LMA because its S3 bucket configuration is awaiting confirmation.
+
+Deploying these upstream configurations before the receiving pipeline is available could block event processing.
+
+Elastic's Logstash 8.19 documentation confirms this blocking behaviour when a downstream pipeline is unavailable. Elastic
+
+### 3\. CloudTrail changes are filter-related
+
+The changes in `sqs-aws-cloudtrail` are related to extracting the bucket name from an incoming event:
+
+```ruby
+if [newField][requestParameters][bucketName] {
+    mutate {
+        add_field => {
+            "[bucket][name]" => "%{[newField][requestParameters][bucketName]}"
+        }
+    }
+}
+```
+
+This is an event field mapping, not an S3 output destination. You can retain this change after confirming the target field mapping is compatible.
+
+### 4\. Separate the Batch 4 deployment files
+
+Execute on your Mac terminal:
+
+```bash
+cd ~/lma-pipeline-comparison
+
+mkdir -p devtools-batch4-ready
+mkdir -p devtools-batch4-onhold
+```
+
+Copy the seven independent pipeline candidates:
+
+```bash
+for pipeline in beats-auditbeat beats-elastic-agent sqs-active-directory sqs-aws-cloudtrail sqs-aws-load-balancer sqs-aws-waf sqs-iacx-environment-tracking
+do
+    cp "devtools-batch4-requests/$pipeline.txt" devtools-batch4-ready/
+done
+```
+
+Copy the three S3-dependent pipeline requests into the hold directory:
+
+```bash
+for pipeline in beats-auditbeat-output beats-packetbeat-output beats-winlogbeat-output
+do
+    cp "devtools-batch4-requests/$pipeline.txt" devtools-batch4-onhold/
+done
+```
+
+Verify:
+
+```bash
+ls -lrt devtools-batch4-ready/
+
+ls -lrt devtools-batch4-onhold/
+```
+
+Expected directory structure:
+
+devtools-batch4-ready/
+
+7 files
+
+beats-auditbeat.txt
+
+beats-elastic-agent.txt
+
+sqs-active-directory.txt
+
+sqs-aws-cloudtrail.txt
+
+sqs-aws-load-balancer.txt
+
+sqs-aws-waf.txt
+
+sqs-iacx-environment-tracking.txt
+
+devtools-batch4-onhold/
+
+3 files
+
+beats-auditbeat-output.txt
+
+beats-packetbeat-output.txt
+
+beats-winlogbeat-output.txt
+
+Your original generated requests and updated `.conf` files will remain unchanged.
+
+### 5\. Deploy the seven Batch 4 pipelines
+
+Open only the ready directory:
+
+```bash
+open -a "Visual Studio Code" devtools-batch4-ready/
+```
+
+After confirming the live configurations, downstream availability and complete configuration differences, execute the seven PUT requests individually in Non-LMA Kibana Dev Tools.
+
+Batch 4 deployment tracker
+
+0/7 deployed
+
+beats-auditbeat
+
+beats-elastic-agent
+
+sqs-active-directory
+
+sqs-aws-cloudtrail
+
+sqs-aws-load-balancer
+
+sqs-aws-waf
+
+sqs-iacx-environment-tracking
+
+### 6\. Validate after deployment
+
+Execute on your Logstash EC2 server:
+
+```bash
+curl --noproxy 172.25.183.115 -sS 'http://172.25.183.115:9600/_node/stats/reloads?pretty'
+```
+
+Expected result, assuming no other reload activity:
+
+```json
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 20
+}
+```
+
+Validate the seven pipelines individually using this loop without backslashes:
+
+```bash
+for pipeline in beats-auditbeat beats-elastic-agent sqs-active-directory sqs-aws-cloudtrail sqs-aws-load-balancer sqs-aws-waf sqs-iacx-environment-tracking; do
+    echo "===== $pipeline ====="
+    curl --noproxy 172.25.183.115 -fsS "http://172.25.183.115:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+    echo ""
+done
+```
+
+### 7\. Revised deployment plan
+
+| Batch                           | Count | Status      |
+| ------------------------------- | ----- | ----------- |
+| Batch 1                         | 3     | Deployed    |
+| Batch 2                         | 5     | Deployed    |
+| Batch 3                         | 5     | Deployed    |
+| Batch 4A — Independent updates  | 7     | Deploy next |
+| Batch 4B — S3-dependent outputs | 3     | On hold     |
+| Batch 5 — New outputs           | 2     | Pending     |
+| Batch 6 — New processing        | 6     | Pending     |
+| Batch 7 — Parent routing        | 2     | Pending     |
+| Total                           | 33    |             |
+
+Current deployment progress
+
+13 / 33 — 39%
+
+After Batch 4A
+
+20 / 33 — 61%
+
+My recommendation is to deploy only the seven Batch 4A pipelines now. Keep the three S3-dependent output pipelines unchanged in Non-LMA until the S3 configuration is confirmed.
+
+Also continue to exclude `beats-squid-logs` pending the team discussion.
+
+The preliminary checks are positive, but complete configuration and ingestion validation remain necessary. No Logstash restart is required.
