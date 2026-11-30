@@ -1,0 +1,328 @@
+**Your pre-change Non-LMA Logstash snapshot has been created and validated successfully.** You now have a backup of the centralized Logstash pipeline configurations before implementing IBM LMA-3785.
+
+## **1. Snapshot validation results**
+
+# **SUCCESS**
+
+Pre-change Logstash snapshot
+
+Repository
+
+s3_repo_logstash_pipelines
+
+Snapshot
+
+non-lma-logstash-pre-lma-3785-2026-11-30
+
+System index
+
+.logstash
+
+Feature state
+
+logstash_management
+
+Total shards
+
+1
+
+Successful shards
+
+1
+
+Failed shards
+
+0
+
+HTTP response
+
+200 OK
+
+All the required snapshot validation criteria have passed. Keep this screenshot as pre-change backup evidence for the Jira ticket.
+
+The earlier historical Com-LMA snapshot exceptions have not prevented your dedicated Non-LMA Logstash backup from succeeding.
+
+A restore test has not yet been performed, but the snapshot metadata confirms that the required system index and feature state were backed up successfully.
+
+## **2. Next activity — generate Dev Tools PUT requests**
+
+Your current deployment scope is:
+
+| Category                            | Count |
+| ----------------------------------- | ----- |
+| Existing pipeline updates           | 25    |
+| New pipeline candidates             | 8     |
+| Total candidates                    | 33    |
+| Pipeline on hold — beats-squid-logs | 1     |
+
+I recommend starting with the three simplest filter-only pipelines before deploying the remaining configurations.
+
+These are:
+
+- `beats-dell-boomi-common-logs`
+- `beats-digital-portal-logs`
+- `beats-spm-logs`
+
+## **3. Generate the PUT requests automatically**
+
+We will use Perl on your Mac to generate complete API requests while retaining the original Non-LMA pipeline settings.
+
+### **Step 3.1 — Navigate to your working directory**
+
+```
+cd ~/lma-pipeline-comparison
+
+umask 077
+mkdir -p devtools-pilot-requests
+```
+
+### **Step 3.2 — Create the script**
+
+Copy and paste the entire block into your terminal.
+
+```
+cat > generate_pilot_requests.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+
+sub read_file {
+    my ($file) = @_;
+    open my $fh, '<:encoding(UTF-8)', $file
+        or die "Cannot open $file: $!";
+    local $/;
+    return <$fh>;
+}
+
+my $json = JSON::PP->new->canonical->pretty;
+
+my $dev = $json->decode(
+    read_file("non-lma-dev-fixed.json")
+);
+
+my $username = $ENV{DEV_USER}
+    or die "Set DEV_USER first\n";
+
+my @pipelines = qw(
+    beats-dell-boomi-common-logs
+    beats-digital-portal-logs
+    beats-spm-logs
+);
+
+my $timestamp = strftime(
+    "%Y-%m-%dT%H:%M:%S.000Z", gmtime
+);
+
+for my $id (@pipelines) {
+
+    die "Original DEV pipeline missing: $id\n"
+        unless exists $dev->{$id};
+
+    my $config = read_file(
+        "updated-dev-pipelines/$id.conf"
+    );
+
+    die "Empty configuration: $id\n"
+        unless $config =~ /\S/;
+
+    if ($config =~ /elastic\.lm\.com\./i) {
+        die "PROD hostname detected: $id\n";
+    }
+
+    if ($config eq $dev->{$id}{pipeline}) {
+        print "SKIPPED: $id - No changes\n";
+        next;
+    }
+
+    my $body = {
+        description =>
+            $dev->{$id}{description} // "",
+        pipeline => $config,
+        pipeline_metadata =>
+            $dev->{$id}{pipeline_metadata},
+        pipeline_settings =>
+            $dev->{$id}{pipeline_settings},
+        last_modified => $timestamp,
+        username => $username
+    };
+
+    for my $field (
+        qw(pipeline_metadata pipeline_settings)
+    ) {
+        die "Missing $field for $id\n"
+            unless ref($body->{$field}) eq 'HASH';
+    }
+
+    my $file = "devtools-pilot-requests/$id.txt";
+
+    open my $out, '>:encoding(UTF-8)', $file
+        or die "Cannot create $file: $!";
+
+    print $out "PUT /_logstash/pipeline/$id\n";
+    print $out $json->encode($body);
+    print $out "\n";
+
+    close $out;
+
+    print "GENERATED: $file\n";
+}
+
+print "\nRequest generation completed.\n";
+PERL
+```
+
+### **Step 3.3 — Execute the script**
+
+Replace the username with your actual authorised Non-LMA username.
+
+```
+export DEV_USER="your-dev-username"
+
+perl generate_pilot_requests.pl
+```
+
+### **Step 3.4 — Verify the generated files**
+
+```
+ls -lrt devtools-pilot-requests/
+```
+
+Expected files:
+
+**devtools-pilot-requests/**
+
+beats-dell-boomi-common-logs.txt
+
+beats-digital-portal-logs.txt
+
+beats-spm-logs.txt
+
+Open the files in VS Code:
+
+```
+open -a "Visual Studio Code" devtools-pilot-requests/
+```
+
+The generated files contain complete PUT requests, including the updated pipeline configuration, original DEV settings and required metadata. The Elasticsearch 8.19 API replaces the existing pipeline configuration when a PUT request is executed.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+The script only generates local files. It does not connect to Elasticsearch.
+
+## **4. Deploy the first pipeline in Non-LMA**
+
+Before deploying, verify that the live configuration and settings have not changed since your original DEV export on 26 November.
+
+Execute in Non-LMA Kibana Dev Tools:
+
+```
+GET /_logstash/pipeline/beats-dell-boomi-common-logs
+```
+
+Compare the response against your original `non-lma-dev-fixed.json`.
+
+Once confirmed, and after reviewing the configuration and its plugin dependencies, copy the complete contents of:
+
+`devtools-pilot-requests/beats-dell-boomi-common-logs.txt`
+
+Paste it into **Non-LMA Kibana Dev Tools** and execute.
+
+Expected result: HTTP `200` or `201` success response. The response body may be empty.
+
+## **5. Validate after deployment**
+
+Execute:
+
+```
+GET /_logstash/pipeline/beats-dell-boomi-common-logs
+```
+
+Also navigate to **Stack Management → Logstash Pipelines** and verify the updated configuration.
+
+If Stack Monitoring is enabled, check the following through **Stack Monitoring → Logstash → Pipelines**:
+
+| Validation                        | Expected result     |
+| --------------------------------- | ------------------- |
+| Updated configuration             | Present             |
+| Pipeline running                  | Yes                 |
+| Configuration reload failures     | No new failures     |
+| Events received                   | Processing normally |
+| Events output                     | As expected         |
+| Elasticsearch indexing errors     | No new errors       |
+| Existing DEV output configuration | Retained            |
+
+A successful PUT confirms configuration storage, not necessarily successful Logstash execution.
+
+Once the first pipeline is validated, repeat the process for the other two pilot pipelines.
+
+## **6. Recommended deployment sequence**
+
+| Batch    | Scope                                  | Status                                          |
+| -------- | -------------------------------------- | ----------------------------------------------- |
+| 1        | Three filter-only pipelines            | Prepare and deploy first                        |
+| 2        | New downstream output pipelines        | Destination validation required                 |
+| 3        | Six new processing pipelines           | Dependency validation required                  |
+| 4        | Remaining 20 existing pipeline updates | Review and deploy in dependency order           |
+| 5        | `beats-filebeat` and `sqs-input`       | Deploy after downstream pipelines are available |
+| Excluded | `beats-squid-logs`                     | On hold                                         |
+
+Keep `beats-s3-output` and the new routing to it on hold until the S3 destinations are confirmed. Also resolve or obtain confirmation for the two pre-existing missing receiving addresses in `sqs-input`.
+
+Unavailable downstream pipelines can block upstream Logstash processing.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Logstash+1
+
+
+
+## **7. Current LMA-3785 progress**
+
+**IBM LMA-3785 implementation tracker**
+
+9/18
+
+Export PROD and DEV pipelines
+
+Compare pipeline configurations
+
+Prepare 25 existing pipeline updates locally
+
+Prepare eight new pipeline candidates locally
+
+Verify Non-LMA Elasticsearch hosts
+
+Exclude beats-squid-logs
+
+Identify snapshot repository
+
+Create pre-change snapshot
+
+Validate pre-change snapshot
+
+Generate three pilot PUT requests
+
+Deploy and validate pilot pipelines
+
+Confirm S3 bucket configuration
+
+Verify outstanding routing dependencies
+
+Deploy remaining approved pipelines
+
+Validate final pipeline inventory and ingestion
+
+Create final Logstash snapshot
+
+Update startup object library repository
+
+Raise merge request
+
+**For now, complete Step 3 and generate the three pilot PUT requests.** I have intentionally limited the script to these three existing pipelines to minimise deployment risk while the S3 and routing dependencies remain unresolved.
+
+Your pre-change snapshot is secured, so you now have a backup available if rollback is required.
