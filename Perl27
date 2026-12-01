@@ -1,0 +1,165 @@
+**Recovery Batch 1 has been successfully deployed and validated in your rebuilt Non-LMA environment.** All three pipelines have successfully reloaded using the complete Com-LMA filter configurations.
+
+## **1. Recovery Batch 1 validation**
+
+# **GREEN**
+
+Logstash node status
+
+Successful reloads
+
+# **3**
+
+Failed reloads
+
+# **0**
+
+| Pipeline                     | Reloads | Failures | Reload time (UTC) |
+| ---------------------------- | ------- | -------- | ----------------- |
+| beats-dell-boomi-common-logs | 1       | 0        | 17:56:26          |
+| beats-digital-portal-logs    | 1       | 0        | 17:57:04          |
+| beats-spm-logs               | 1       | 0        | 17:57:24          |
+
+All three pipelines show `last_error: null`.
+
+Keep this screenshot as recovery deployment evidence.
+
+## **2. Proceed with Recovery Batch 2**
+
+Deploy the next five pipelines using the newly generated requests, rather than the previous batch files.
+
+| Pipeline           | Action                      |
+| ------------------ | --------------------------- |
+| beats-apm          | Complete filter replacement |
+| beats-doc-man-logs | Complete filter replacement |
+| beats-privacyidea  | Complete filter replacement |
+| beats-was-logs     | Complete filter replacement |
+| beats-winlogbeat   | Complete filter replacement |
+
+## **3. Prepare Batch 2 deployment files**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p devtools-recovery-batch2
+```
+
+```
+for pipeline in beats-apm beats-doc-man-logs beats-privacyidea beats-was-logs beats-winlogbeat; do
+    cp "devtools-synced-requests/$pipeline.txt" devtools-recovery-batch2/
+done
+```
+
+Verify the files:
+
+```
+ls -lrt devtools-recovery-batch2/
+```
+
+Check for production hostnames and unresolved S3 dependencies:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' devtools-recovery-batch2/*.txt
+```
+
+Expected: No results.
+
+Review the complete changes against the current DEV configurations:
+
+```
+for pipeline in beats-apm beats-doc-man-logs beats-privacyidea beats-was-logs beats-winlogbeat; do
+    echo "===== $pipeline ====="
+    diff -u "sync-results/dev-current/$pipeline.conf" "sync-results/filter-candidates/$pipeline.conf"
+done
+```
+
+Pay particular attention to the `Stage` field logic in `beats-apm` to ensure it remains appropriate for Non-LMA.
+
+## **4. Deploy through Non-LMA Kibana Dev Tools**
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch2/
+```
+
+After reviewing the configurations and confirming no intervening changes in live DEV, execute the five PUT requests individually.
+
+**Recovery Batch 2 deployment tracker**
+
+0/5
+
+beats-apm
+
+beats-doc-man-logs
+
+beats-privacyidea
+
+beats-was-logs
+
+beats-winlogbeat
+
+## **5. Validate Batch 2 on Logstash EC2**
+
+Your rebuilt Logstash EC2 instance appears to have the private IP `172.25.183.56`. Continue using the working `$LS_IP` variable from your current session.
+
+```
+echo "$LS_IP"
+```
+
+Check overall reload statistics:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected after Batch 2, assuming no unrelated reloads or restarts:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 8
+}
+```
+
+Validate individual pipelines:
+
+```
+for pipeline in beats-apm beats-doc-man-logs beats-privacyidea beats-was-logs beats-winlogbeat; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+## **6. Recovery deployment progress**
+
+Current filter synchronisation deployment
+
+# **3 / 21**
+
+**14%**
+
+After successful Recovery Batch 2
+
+# **8 / 21**
+
+**38%**
+
+| Activity                                     | Count | Status           |
+| -------------------------------------------- | ----- | ---------------- |
+| Recovery baseline snapshot                   | 1     | Completed        |
+| Recovery Batch 1                             | 3     | Reload validated |
+| Recovery Batch 2                             | 5     | Next             |
+| Recovery Batch 3                             | 5     | Pending          |
+| Recovery Batch 4                             | 5     | Pending          |
+| Lambda, Metricbeat and ingest pipeline       | 3     | Pending          |
+| Manual filter replacements                   | 2     | Pending          |
+| WAF correction                               | 1     | Pending          |
+| New pipelines                                | 8     | Pending          |
+| S3, Squid and parent routing changes         | —     | On hold          |
+| Final snapshot and startup object library MR | —     | Pending          |
+
+**Proceed with Recovery Batch 2.** No Logstash restart is required. Successful reloads confirm configuration acceptance, but end-to-end ingestion validation is still outstanding.
+
+For tomorrow's environment startup, remember to use the Jenkins `environment-dynamic-start-stop-job`, not `destroy-then-apply`.
