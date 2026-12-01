@@ -1,0 +1,175 @@
+**Your fresh recovery baseline snapshot has been created successfully.** You now have a backup of the rebuilt Non-LMA Logstash configurations before redeploying the synchronised filters.
+
+## **1. Snapshot validation**
+
+# **SUCCESS**
+
+Non-LMA Logstash recovery baseline
+
+Total shards
+
+# **1**
+
+Successful
+
+# **1**
+
+Failed
+
+# **0**
+
+Index
+
+**.logstash**
+
+Feature state
+
+**logstash_management**
+
+HTTP response
+
+**200 OK**
+
+Snapshot date
+
+**01 December 2026**
+
+Keep this screenshot as evidence for LMA-3785.
+
+## **2. Next step — validate the 21 generated requests**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+Check for production Elasticsearch hostnames:
+
+```
+grep -niE 'elastic\.lm\.com\.' devtools-synced-requests/*.txt
+```
+
+Check for S3 routing dependencies:
+
+```
+grep -n 'beats-s3-output' devtools-synced-requests/*.txt
+```
+
+Check for placeholder usernames:
+
+```
+grep -n 'your-dev-username' devtools-synced-requests/*.txt
+```
+
+These commands should ideally return no results. They are preliminary checks, not full configuration validation.
+
+## **3. Recommended redeployment batches**
+
+We can reuse the previously tested deployment sequence, but this time use the newly generated requests containing complete Com-LMA filter blocks.
+
+| Batch     | Pipelines                                     | Count  |
+| --------- | --------------------------------------------- | ------ |
+| 1         | Previously validated pilot pipelines          | 3      |
+| 2         | Remaining original filter pipelines           | 5      |
+| 3         | Existing processing pipelines                 | 5      |
+| 4         | Other existing filter updates                 | 5      |
+| 5         | Lambda, Metricbeat and ingest pipeline review | 3      |
+| **Total** |                                               | **21** |
+
+The remaining manual replacements, WAF correction, new pipelines and routing changes will be handled separately.
+
+## **4. Deploy Batch 1**
+
+Create a separate directory for the first three requests:
+
+```
+mkdir -p devtools-recovery-batch1
+
+cp devtools-synced-requests/beats-dell-boomi-common-logs.txt devtools-recovery-batch1/
+
+cp devtools-synced-requests/beats-digital-portal-logs.txt devtools-recovery-batch1/
+
+cp devtools-synced-requests/beats-spm-logs.txt devtools-recovery-batch1/
+```
+
+Open the files:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch1/
+```
+
+After reviewing the generated configurations and confirming the live DEV configurations have not changed since export, execute each PUT request in **Non-LMA Kibana Dev Tools only**.
+
+**Recovery Batch 1 deployment**
+
+0/3
+
+beats-dell-boomi-common-logs
+
+beats-digital-portal-logs
+
+beats-spm-logs
+
+## **5. Validate Logstash on the rebuilt EC2 instance**
+
+**Important:** Since you rebuilt the environment, your Logstash EC2 private IP address may have changed. Do not automatically reuse the previous IP address.
+
+Log in to your current Logstash EC2 instance and execute:
+
+```
+systemctl is-active logstash
+```
+
+```
+grep -n 'api.http.host' /etc/logstash/logstash.yml
+```
+
+```
+ss -lntp | grep ':9600'
+```
+
+Set the current Logstash API IP address:
+
+```
+LS_IP="REPLACE_WITH_CURRENT_PRIVATE_IP"
+```
+
+Check the reload statistics before and after deployment:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Validate the individual pipelines:
+
+```
+for pipeline in beats-dell-boomi-common-logs beats-digital-portal-logs beats-spm-logs; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Confirm successful reload timestamps, no new failures and `last_error: null`.
+
+## **6. Current implementation status**
+
+| Activity                            | Status            |
+| ----------------------------------- | ----------------- |
+| Latest PROD and DEV exports         | Completed         |
+| JSON formatting correction          | Completed         |
+| Complete filter comparison          | Completed         |
+| 21 synchronised PUT requests        | Generated         |
+| Snapshot repository verification    | Completed         |
+| Recovery baseline snapshot          | Completed         |
+| Recovery Batch 1                    | **Next activity** |
+| Remaining existing pipeline updates | Pending           |
+| Manual filter replacements and WAF  | Pending           |
+| Eight new pipelines                 | Pending           |
+| Final snapshot                      | Pending           |
+| Startup object library update       | Pending           |
+| Merge request                       | Pending           |
+
+**Proceed with Recovery Batch 1 after the preliminary checks.** We should retain the hold on Squid, S3-dependent configurations and parent routing changes.
+
+There is no need to restart Logstash or rebuild your environment again. Continue using the Jenkins dynamic start-stop job for daily startup.
