@@ -1,0 +1,157 @@
+I have reviewed both batches of screenshots covering all five pipelines in Recovery Batch 2.
+
+The visible differences are consistent with the complete Com-LMA filter replacement recommended by Chris. I do not see any obvious production Elasticsearch hostname changes in the displayed diffs.
+
+### 1\. Batch 2 review results
+
+| Pipeline           | Changes identified                                                                | Recommendation                      |
+| ------------------ | --------------------------------------------------------------------------------- | ----------------------------------- |
+| beats-apm          | Account enrichment and dynamic Stage assignment with dev fallback                 | Verify Stage behaviour, then deploy |
+| beats-doc-man-logs | Grok patterns, timestamp processing, correlation ID and Ruby logic                | Proceed after review                |
+| beats-privacyidea  | Authentication outcome, audit log parsing and field normalisation                 | Proceed after review                |
+| beats-was-logs     | WebSphere Grok patterns, timestamp handling and authentication outcome processing | Verify custom patterns, then deploy |
+| beats-winlogbeat   | Version-specific agent hostname removal                                           | Proceed after review                |
+
+The screenshots do not show any obvious reason to manually modify these filter blocks again. However, screenshots alone cannot confirm full syntax or functional correctness.
+
+### 2\. Two additional checks before deployment
+
+### Check APM Stage configuration — Mac terminal
+
+```bash
+grep -nE 'Stage|namespace|labels.*stage|hosts' \
+sync-results/filter-candidates/beats-apm.conf
+```
+
+The latest PROD filter dynamically assigns `Stage` from `[labels][stage]`, falling back to `dev`.
+
+Ensure this behaviour is acceptable in Non-LMA because it can influence the data stream namespace. The Elasticsearch output must continue pointing to Non-LMA.
+
+### Check WAS custom patterns — Logstash EC2
+
+```bash
+ls -lrt /etc/logstash/patterns/
+```
+
+```bash
+grep -RE 'WAS_KC_LOG_TIMESTAMP|ALPHA_NUMERIC_TEXT|INDICATOR_REGEX|CLASS_NAME_REGEX' /etc/logstash/patterns/
+```
+
+These custom patterns are referenced by the WAS filter. Confirm they are available on your rebuilt Logstash instance.
+
+### 3\. Deploy Recovery Batch 2
+
+On your Mac:
+
+```bash
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+open -a "Visual Studio Code" devtools-recovery-batch2/
+```
+
+After confirming the above checks and that the live DEV configurations have not changed since export, copy each generated PUT request and execute it individually in Non-LMA Kibana Dev Tools.
+
+Recovery Batch 2
+
+0/5 deployed
+
+beats-apm
+
+beats-doc-man-logs
+
+beats-privacyidea
+
+beats-was-logs
+
+beats-winlogbeat
+
+Expected HTTP response for each successful PUT request:
+
+```text
+200 OK
+```
+
+### 4\. Validate on Logstash EC2
+
+Use your current rebuilt Logstash instance IP:
+
+```bash
+LS_IP="172.25.183.56"
+```
+
+Check the overall reload status:
+
+```bash
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected result, assuming no unrelated reloads or service restarts:
+
+```json
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 8
+}
+```
+
+Validate all five pipelines individually:
+
+```bash
+for pipeline in beats-apm beats-doc-man-logs beats-privacyidea beats-was-logs beats-winlogbeat; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Confirm each pipeline has a successful reload timestamp, zero new failures and `last_error: null`.
+
+### 5\. Check for any Logstash errors
+
+```bash
+grep -iE '\[ERROR\]|\[FATAL\]' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+Check whether any errors correspond to the latest deployment timestamps.
+
+### 6\. Overall deployment progress
+
+Current confirmed reload validation
+
+### 3 / 21
+
+14%
+
+After successful Batch 2 validation
+
+### 8 / 21
+
+38%
+
+Recovery baseline snapshot
+
+Completed
+
+Recovery Batch 1 — 3 pipelines
+
+Completed
+
+Recovery Batch 2 — 5 pipelines
+
+Next
+
+Recovery Batch 3 — 5 pipelines
+
+Pending
+
+Recovery Batch 4 — 5 pipelines
+
+Pending
+
+Recovery Batch 5 — 3 pipelines
+
+Pending
+
+My recommendation is to proceed with Batch 2 after the APM and WAS checks. There is no need to repeat the line-by-line comparison or restart Logstash.
+
+Successful reloads will confirm configuration acceptance. Functional validation with representative log events will still be required before taking the final snapshot for the startup object library.
