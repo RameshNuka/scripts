@@ -1,0 +1,613 @@
+Once you export the latest Com-LMA and Non-LMA pipeline JSON files, we will use a **new automated filter synchronisation script** instead of manually comparing every pipeline in VS Code.
+
+This follows Chris's recommendation to copy complete filter blocks while retaining the Non-LMA-specific configurations.
+
+You do **not** need to undo the 20 pipelines already deployed through Batch 4A.
+
+## **1. Revised implementation approach**
+
+**Latest Com-LMA**
+
+PROD JSON export
+
+**Latest Non-LMA**
+
+DEV JSON export, including 20 deployed updates
+
+**Perl comparison and filter synchronisation**
+
+Identify all remaining filter differences
+
+**Matching filters**
+
+No redeployment needed
+
+**Different filters**
+
+Prepare complete filter replacements
+
+**Missing pipelines**
+
+Prepare new DEV configurations
+
+**On-hold pipelines**
+
+Exclude from automatic changes
+
+## **2. Export the latest configurations**
+
+On your Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison
+
+umask 077
+
+mkdir -p refresh-2026-12-01
+
+cd refresh-2026-12-01
+```
+
+Execute this API in Com-LMA PROD Kibana Dev Tools:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response in:
+
+```
+com-lma-prod-latest.json
+```
+
+Execute the same API in Non-LMA DEV Kibana Dev Tools:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response in:
+
+```
+non-lma-dev-latest.json
+```
+
+Verify both files:
+
+```
+ls -lh *.json
+```
+
+Keep your previous exports, 33 candidate configurations and deployment request files untouched.
+
+## **3. Validate both JSON exports**
+
+Run this command:
+
+```
+perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); die "Invalid export\n" unless ref($d) eq "HASH" && keys(%$d) && !grep {ref($_) ne "HASH" || !defined($_->{pipeline}) || ref($_->{pipeline})} values %$d; print "$ARGV : ", scalar(keys %$d), " pipelines\n"' com-lma-prod-latest.json non-lma-dev-latest.json
+```
+
+Expected result, assuming no pipelines have been added or deleted since the previous export:
+
+```
+com-lma-prod-latest.json : 61 pipelines
+non-lma-dev-latest.json : 58 pipelines
+```
+
+If you encounter the previous triple-quotation JSON parsing error, use your earlier JSON export correction procedure or obtain the raw JSON response. Do not change PROD Kibana settings.
+
+Continue only after both files pass validation.
+
+## **4. Create the automatic filter synchronisation script**
+
+The following script is designed to handle multiple filter blocks, nested conditions, quoted Ruby code, Grok expressions and regular expressions.
+
+Logstash executes multiple filters in their configured order, so preserving the complete filter blocks and their sequence is important.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+The script will:
+
+- Compare the latest PROD and DEV configurations.
+- Copy complete PROD filter blocks into new DEV working configurations.
+- Preserve existing Non-LMA inputs, outputs and original pipeline settings in the JSON exports.
+- Skip pipelines whose filters already match.
+- Identify missing pipelines and retain them separately for creation.
+- Exclude pipelines with outstanding dependencies.
+
+Copy and paste the entire block into your **Mac terminal**:
+
+```
+cat > sync_filters.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+
+sub read_json {
+    my ($file) = @_;
+    open my $fh, '<:raw', $file or die "$file: $!";
+    local $/;
+    my $data = decode_json(<$fh>);
+    die "Invalid export: $file\n"
+        unless ref($data) eq 'HASH' && keys %$data;
+
+    for my $id (keys %$data) {
+        die "Invalid pipeline: $id\n"
+            unless $id =~ /^[A-Za-z0-9_-]+$/
+            && ref($data->{$id}) eq 'HASH'
+            && defined $data->{$id}{pipeline}
+            && !ref($data->{$id}{pipeline});
+    }
+
+    return $data;
+}
+
+sub write_file {
+    my ($file, $content) = @_;
+    open my $fh, '>:encoding(UTF-8)', $file
+        or die "$file: $!";
+    print $fh $content;
+    close $fh or die "$file: $!";
+}
+
+sub skip_space {
+    my ($s, $p) = @_;
+    pos($s) = $p;
+    $s =~ /\G(?:\s+|\#[^\r\n]*)*/gc;
+    return pos($s);
+}
+
+sub sections {
+    my ($s) = @_;
+    my @blocks;
+    my $p = 0;
+    my $len = length($s);
+
+    while (1) {
+        $p = skip_space($s, $p);
+        last if $p >= $len;
+
+        my $start = $p;
+
+        pos($s) = $p;
+
+        $s =~ /\G(input|filter|output)\b/gc
+            or die "Unknown top-level section";
+
+        my $type = $1;
+        $p = skip_space($s, pos($s));
+
+        die "Opening brace missing"
+            unless substr($s, $p, 1) eq '{';
+
+        $p++;
+        my $depth = 1;
+
+        while ($p < $len && $depth > 0) {
+
+            my $c = substr($s, $p, 1);
+
+            if ($c eq '#') {
+                $p++ while $p < $len
+                    && substr($s, $p, 1) !~ /[\r\n]/;
+                next;
+            }
+
+            if ($c eq '"' || $c eq "'" || $c eq '/') {
+
+                my $delimiter = $c;
+                my $closed = 0;
+                $p++;
+
+                while ($p < $len) {
+
+                    my $ch = substr($s, $p, 1);
+
+                    if ($ch eq '\\'
+                        && substr($s, $p+1, 1)
+                            eq $delimiter) {
+                        $p += 2;
+                        next;
+                    }
+
+                    $p++;
+
+                    if ($ch eq $delimiter) {
+                        $closed = 1;
+                        last;
+                    }
+                }
+
+                die "Unclosed quoted value"
+                    unless $closed;
+
+                next;
+            }
+
+            $depth++ if $c eq '{';
+            $depth-- if $c eq '}';
+
+            $p++;
+        }
+
+        die "Unbalanced braces" if $depth != 0;
+
+        push @blocks, {
+            type  => $type,
+            start => $start,
+            end   => $p,
+            text  => substr($s, $start, $p-$start)
+        };
+    }
+
+    die "No sections found" unless @blocks;
+
+    return \@blocks;
+}
+
+sub block_text {
+    my ($blocks, $type) = @_;
+
+    return encode_json([
+        map { $_->{text} }
+        grep { $_->{type} eq $type }
+        @$blocks
+    ]);
+}
+
+my $prod = read_json("com-lma-prod-latest.json");
+my $dev  = read_json("non-lma-dev-latest.json");
+
+my %hold = map { $_ => 1 } qw(
+    beats-squid-logs
+    beats-s3-output
+    beats-auditbeat-output
+    beats-packetbeat-output
+    beats-winlogbeat-output
+    beats-filebeat
+    sqs-input
+);
+
+die "sync-results already exists. Preserve or rename it first.\n"
+    if -e "sync-results";
+
+mkdir "sync-results" or die $!;
+
+for my $dir (qw(
+    prod-current
+    dev-current
+    filter-candidates
+    missing-prod-reference
+)) {
+    mkdir "sync-results/$dir" or die $!;
+}
+
+open my $report, '>', "sync-results/filter-comparison.csv"
+    or die $!;
+
+print $report "Pipeline,Filter_Status,Action\n";
+
+my %all = map { $_ => 1 } (keys %$prod, keys %$dev);
+my %summary;
+
+for my $id (sort keys %all) {
+
+    my ($status, $action);
+
+    if (exists $prod->{$id}) {
+        write_file(
+            "sync-results/prod-current/$id.conf",
+            $prod->{$id}{pipeline}
+        );
+    }
+
+    if (exists $dev->{$id}) {
+        write_file(
+            "sync-results/dev-current/$id.conf",
+            $dev->{$id}{pipeline}
+        );
+    }
+
+    if (!exists $dev->{$id}) {
+
+        $status = "MISSING_IN_DEV";
+        $action = $hold{$id} ? "ON_HOLD" : "PREPARE_NEW";
+
+        write_file(
+            "sync-results/missing-prod-reference/$id.conf",
+            $prod->{$id}{pipeline}
+        );
+
+    } elsif (!exists $prod->{$id}) {
+
+        $status = "DEV_ONLY";
+        $action = "RETAIN";
+
+    } else {
+
+        my $pconfig = $prod->{$id}{pipeline};
+        my $dconfig = $dev->{$id}{pipeline};
+
+        my $p = eval { sections($pconfig) };
+        my $d = eval { sections($dconfig) };
+
+        if (!$p || !$d) {
+
+            $status = "MANUAL_REVIEW";
+            $action = "CHECK_SECTIONS";
+
+        } elsif (block_text($p, "filter")
+                 eq block_text($d, "filter")) {
+
+            $status = "FILTER_MATCHED";
+            $action = "NO_FILTER_CHANGE";
+
+        } else {
+
+            $status = "FILTER_CHANGED";
+            $action = "REVIEW_CANDIDATE";
+
+            my @pf = grep {
+                $_->{type} eq "filter"
+            } @$p;
+
+            my @df = grep {
+                $_->{type} eq "filter"
+            } @$d;
+
+            if (@pf != @df) {
+
+                $action = "MANUAL_BLOCK_COUNT";
+
+            } elsif (!$hold{$id}
+                     && $id ne "sqs-aws-waf") {
+
+                my $merged = $dconfig;
+
+                for (my $i = $#df; $i >= 0; $i--) {
+
+                    substr(
+                        $merged,
+                        $df[$i]{start},
+                        $df[$i]{end} - $df[$i]{start},
+                        $pf[$i]{text}
+                    );
+                }
+
+                my $check = eval { sections($merged) };
+
+                if (!$check
+                    || block_text($check, "input")
+                       ne block_text($d, "input")
+                    || block_text($check, "output")
+                       ne block_text($d, "output")
+                    || block_text($check, "filter")
+                       ne block_text($p, "filter")) {
+
+                    $action = "MANUAL_REVIEW";
+
+                } else {
+
+                    write_file(
+                        "sync-results/filter-candidates/$id.conf",
+                        $merged
+                    );
+                }
+            }
+        }
+
+        $action = "ON_HOLD" if $hold{$id};
+
+        $action = "VERIFY_WAF_CORRECTION"
+            if $id eq "sqs-aws-waf";
+    }
+
+    print $report "$id,$status,$action\n";
+    print "$id : $status : $action\n";
+
+    $summary{$status}++;
+}
+
+close $report;
+
+print "\n===== SUMMARY =====\n";
+
+for my $status (sort keys %summary) {
+    print "$status : $summary{$status}\n";
+}
+
+print "\nPROD pipelines: ", scalar(keys %$prod), "\n";
+print "DEV pipelines: ", scalar(keys %$dev), "\n";
+
+print "\nReport: sync-results/filter-comparison.csv\n";
+PERL
+```
+
+## **5. Execute the script**
+
+```
+perl -c sync_filters.pl
+```
+
+Expected:
+
+```
+sync_filters.pl syntax OK
+```
+
+Then execute:
+
+```
+perl sync_filters.pl
+```
+
+The script only reads your JSON exports and creates local configuration files. It does not connect to Elasticsearch or deploy anything.
+
+## **6. Understand the comparison results**
+
+| Status                  | Meaning                                               |
+| ----------------------- | ----------------------------------------------------- |
+| `FILTER_MATCHED`        | Latest PROD and DEV filter blocks match               |
+| `FILTER_CHANGED`        | Complete filter replacement required for review       |
+| `MISSING_IN_DEV`        | New pipeline candidate                                |
+| `DEV_ONLY`              | Retain existing Non-LMA pipeline                      |
+| `MANUAL_REVIEW`         | Automatic section extraction was unsuccessful         |
+| `MANUAL_BLOCK_COUNT`    | Different numbers of filter blocks; review separately |
+| `ON_HOLD`               | Excluded from automatic changes                       |
+| `VERIFY_WAF_CORRECTION` | Check the reported WAF syntax correction              |
+
+Open the CSV report:
+
+```
+open sync-results/filter-comparison.csv
+```
+
+## **7. Check the two recently identified pipelines**
+
+```
+grep -E 'sqs-aws-lambda,|sqs-aws-waf,' \
+sync-results/filter-comparison.csv
+```
+
+Check the Lambda filter differences:
+
+```
+diff -u \
+sync-results/dev-current/sqs-aws-lambda.conf \
+sync-results/prod-current/sqs-aws-lambda.conf
+```
+
+Check the WAF field reference:
+
+```
+grep -n 'country_iso_code' \
+sync-results/prod-current/sqs-aws-waf.conf \
+sync-results/dev-current/sqs-aws-waf.conf
+```
+
+The correct destination field should be:
+
+```
+"[client][geo][country_iso_code]"
+```
+
+If the latest PROD configuration still contains the incorrect reference, do not automatically copy it into DEV.
+
+## **8. Review the generated configuration files**
+
+```
+ls -lrt sync-results/filter-candidates/
+```
+
+Your new directory structure will be:
+
+**refresh-2026-12-01/**
+
+com-lma-prod-latest.json
+
+non-lma-dev-latest.json
+
+sync_filters.pl
+
+**sync-results/**
+
+**prod-current/**
+
+Latest PROD configurations
+
+**dev-current/**
+
+Latest deployed DEV configurations
+
+**filter-candidates/**
+
+Automatically merged DEV configurations
+
+**missing-prod-reference/**
+
+Missing pipeline reference files
+
+**filter-comparison.csv**
+
+Comparison report
+
+To review the automatically merged files side by side against the current DEV configurations:
+
+```
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+for file in sync-results/filter-candidates/*.conf
+do
+    name=$(basename "$file")
+    "$VSCODE" --wait --diff "sync-results/dev-current/$name" "$file" </dev/null
+done
+```
+
+This time:
+
+- Left side: current Non-LMA configuration.
+- Right side: automatically synchronised configuration.
+
+You should only see the intended filter changes.
+
+## **9. Pipelines excluded from automatic changes**
+
+| Pipeline                | Reason                           |
+| ----------------------- | -------------------------------- |
+| beats-squid-logs        | Team discussion                  |
+| beats-s3-output         | S3 bucket confirmation           |
+| beats-auditbeat-output  | S3 dependency                    |
+| beats-packetbeat-output | S3 dependency                    |
+| beats-winlogbeat-output | S3 dependency                    |
+| beats-filebeat          | Parent routing dependencies      |
+| sqs-input               | Parent routing dependencies      |
+| sqs-aws-waf             | Explicit correction verification |
+
+Your previously prepared routing changes remain in the original `updated-dev-pipelines` directory. Do not discard those files, because the new script intentionally preserves the currently deployed DEV inputs and outputs.
+
+## **10. Remaining implementation plan**
+
+**LMA-3785 revised tracker**
+
+2/15 activities
+
+Pre-change Logstash snapshot
+
+Deploy Batches 1–4A: 20 pipelines
+
+Export latest Com-LMA JSON
+
+Export latest Non-LMA JSON
+
+Run automated filter synchronisation
+
+Revalidate previously deployed pipelines
+
+Incorporate latest Lambda changes
+
+Verify and correct WAF filter
+
+Create eight missing pipelines
+
+Resolve S3 and Squid dependencies
+
+Deploy remaining approved changes
+
+Validate Logstash and ingestion
+
+Create final snapshot
+
+Update startup object library
+
+Raise MR
+
+**For now, complete Steps 2–7 and share the new comparison summary screenshot.** Based on that report, we can generate the remaining Dev Tools PUT requests using the latest Non-LMA pipeline settings.
+
+The new script has not been tested against your actual pipeline exports. It performs structural and text comparisons, not full Logstash syntax or semantic validation. Any generated candidates must be reviewed before deployment.
+
+There is no need to repeat the original 34-pipeline manual comparison or automatically redeploy the 20 completed pipelines.
