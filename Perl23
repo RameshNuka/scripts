@@ -1,0 +1,205 @@
+Both latest JSON exports are saved in the correct directory, but you have encountered the same JSON formatting issue we faced during the original pipeline comparison.
+
+The error in your screenshot is:
+
+```
+, or } expected while parsing object/hash,
+at character offset 302
+```
+
+This is most likely caused by Kibana Dev Tools displaying Logstash pipeline configurations using triple quotation marks (`"""`), which are not valid standard JSON.
+
+**You do not need to export the pipelines again or change any Com-LMA production Kibana settings.** We can correct the local JSON files while preserving the original exports.
+
+## **Step 1 — Confirm the triple-quote issue**
+
+Execute on your Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+grep -c '"""' com-lma-prod-latest.json
+
+grep -c '"""' non-lma-dev-latest.json
+```
+
+If these return non-zero counts, it confirms the formatting issue. Kibana Console supports triple-quoted strings, whereas standard JSON parsers do not.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://discuss.elastic.co\&sz=32)
+
+Discuss the Elastic Stack+1
+
+
+
+## **Step 2 — Create a JSON correction script**
+
+Copy and paste the entire block into your terminal:
+
+```
+cat > fix_latest_json.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+
+my $json = JSON::PP->new->canonical->pretty;
+
+for my $env ("com-lma-prod", "non-lma-dev") {
+
+    my $source = "$env-latest.json";
+    my $target = "$env-latest-fixed.json";
+
+    open my $in, '<:encoding(UTF-8)', $source
+        or die "Cannot open $source: $!";
+
+    local $/;
+    my $content = <$in>;
+    close $in;
+
+    my $converted = 0;
+
+    unless (eval { $json->decode($content); 1 }) {
+        $converted = ($content =~ s~
+            ("pipeline"\s*:\s*)"""(.*?)"""
+            (?=\s*[,}])
+        ~$1 . $json->encode($2)~gsex);
+    }
+
+    my $data = eval { $json->decode($content) };
+
+    die "JSON validation failed for $source: $@\n"
+        if $@;
+
+    die "Invalid pipeline export: $source\n"
+        unless ref($data) eq 'HASH' && keys %$data;
+
+    for my $id (keys %$data) {
+        die "Invalid pipeline: $id\n"
+            unless ref($data->{$id}) eq 'HASH'
+            && defined $data->{$id}{pipeline}
+            && !ref($data->{$id}{pipeline});
+    }
+
+    open my $out, '>:encoding(UTF-8)', $target
+        or die "Cannot create $target: $!";
+
+    print $out $json->encode($data);
+    close $out or die "Cannot close $target: $!";
+
+    print "\nSOURCE: $source\n";
+    print "CREATED: $target\n";
+    print "Converted strings: $converted\n";
+    print "Total pipelines: ", scalar(keys %$data), "\n";
+    print "JSON validation: SUCCESS\n";
+}
+PERL
+```
+
+## **Step 3 — Execute the correction script**
+
+```
+perl -c fix_latest_json.pl
+
+perl fix_latest_json.pl
+```
+
+Expected output, assuming the pipeline inventory has not changed:
+
+```
+SOURCE: com-lma-prod-latest.json
+CREATED: com-lma-prod-latest-fixed.json
+Total pipelines: 61
+JSON validation: SUCCESS
+
+SOURCE: non-lma-dev-latest.json
+CREATED: non-lma-dev-latest-fixed.json
+Total pipelines: 58
+JSON validation: SUCCESS
+```
+
+Your original exports will remain untouched.
+
+## **Step 4 — Verify the latest Non-LMA export**
+
+**One important observation:** your latest Non-LMA JSON file appears to have the same file size as your original Non-LMA backup. Since you have already deployed 20 pipelines, we should confirm that this is genuinely the latest export.
+
+Execute:
+
+```
+perl -MJSON::PP -0777 -ne 'my $d=decode_json($_); for my $id (qw(beats-apm beats-spm-logs sqs-aws-waf)) { print "$id : ", $d->{$id}{last_modified}, "\n"; }' non-lma-dev-latest-fixed.json
+```
+
+The modification timestamps should correspond to your deployments on 30 November 2026, unless subsequent changes have occurred.
+
+If they still show the original timestamps, retrieve a fresh Non-LMA export before continuing.
+
+## **Step 5 — Verify the files**
+
+```
+ls -lh *.json
+```
+
+Your directory should now contain:
+
+**refresh-2026-12-01/**
+
+**com-lma-prod-latest.json**
+
+Original PROD export
+
+**non-lma-dev-latest.json**
+
+Original DEV export
+
+**com-lma-prod-latest-fixed.json**
+
+Corrected PROD JSON
+
+**non-lma-dev-latest-fixed.json**
+
+Corrected DEV JSON
+
+**fix_latest_json.pl**
+
+JSON correction script
+
+## **Step 6 — Update the filter synchronisation script**
+
+When creating the `sync_filters.pl` script from my previous response, use the corrected filenames instead.
+
+Replace:
+
+```
+my $prod = read_json("com-lma-prod-latest.json");
+my $dev  = read_json("non-lma-dev-latest.json");
+```
+
+With:
+
+```
+my $prod = read_json("com-lma-prod-latest-fixed.json");
+my $dev  = read_json("non-lma-dev-latest-fixed.json");
+```
+
+Everything else remains unchanged.
+
+## **Step 7 — Current progress**
+
+| Activity                            | Status                          |
+| ----------------------------------- | ------------------------------- |
+| Pre-change snapshot                 | Completed                       |
+| Batch 1–4A: 20 pipeline deployments | Completed                       |
+| Latest Com-LMA export               | Completed                       |
+| Latest Non-LMA export               | Freshness verification required |
+| JSON formatting correction          | **Do now**                      |
+| Complete filter synchronisation     | Pending                         |
+| Lambda update                       | Pending                         |
+| WAF correction                      | Pending                         |
+| Eight new pipelines                 | Pending                         |
+| S3 and Squid dependencies           | On hold                         |
+| Final snapshot and MR               | Pending                         |
+
+**For now, execute Steps 1–4 and share the resulting screenshot.** There is no need to run the filter synchronisation script until both corrected JSON files are validated.
+
+The correction script assumes that the invalid strings are Kibana triple-quoted pipeline values. I cannot verify the actual JSON contents from the screenshot alone. If conversion fails or changes the pipeline contents unexpectedly, obtain the raw JSON response instead.
+
+All these operations are local to your Mac and will not affect your 20 deployed pipelines, Non-LMA Elasticsearch or Com-LMA production.
