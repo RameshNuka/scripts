@@ -1,0 +1,476 @@
+Your screenshot confirms that both corrected JSON files are ready, and you are in the correct working directory.
+
+| File                             | Status                   |
+| -------------------------------- | ------------------------ |
+| `com-lma-prod-latest-fixed.json` | Validated — 61 pipelines |
+| `non-lma-dev-latest-fixed.json`  | Validated — 58 pipelines |
+| `fix_latest_json.pl`             | Executed successfully    |
+| `sync_filters.pl`                | Not yet created          |
+
+The older Non-LMA modification timestamps are now explained by the Terraform `destroy-then-apply` rebuild.
+
+**There is no need to export or correct the JSON files again**, provided no further configuration changes have occurred. Your next activity is to generate the complete filter synchronisation candidates using these two corrected files.
+
+## **Step 1 — Create&#x20;**`sync_filters.pl`
+
+Copy and paste the complete block below into your Mac terminal. I have already included the corrected JSON filenames, so you do not need to modify them.
+
+```
+cat > sync_filters.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+
+sub load_json {
+    my ($file) = @_;
+    open my $fh, '<:raw', $file or die "$file: $!";
+    local $/;
+    return decode_json(<$fh>);
+}
+
+sub save_file {
+    my ($file, $content) = @_;
+    open my $fh, '>:encoding(UTF-8)', $file
+        or die "$file: $!";
+    print $fh $content;
+    close $fh or die "$file: $!";
+}
+
+sub skip_space {
+    my ($s, $p) = @_;
+    pos($s) = $p;
+    $s =~ /\G(?:\s+|\#[^\r\n]*)*/gc;
+    return pos($s);
+}
+
+sub sections {
+    my ($s) = @_;
+    my @blocks;
+    my $p = 0;
+    my $len = length($s);
+
+    while (1) {
+        $p = skip_space($s, $p);
+        last if $p >= $len;
+
+        my $start = $p;
+        pos($s) = $p;
+
+        $s =~ /\G(input|filter|output)\b/gc
+            or die "Unknown section";
+
+        my $type = $1;
+        $p = skip_space($s, pos($s));
+
+        die "Missing opening brace"
+            unless substr($s, $p, 1) eq '{';
+
+        $p++;
+        my $depth = 1;
+
+        while ($p < $len && $depth > 0) {
+            my $c = substr($s, $p, 1);
+
+            if ($c eq '#') {
+                $p++ while $p < $len
+                    && substr($s,$p,1) !~ /[\r\n]/;
+                next;
+            }
+
+            if ($c eq '"' || $c eq "'" || $c eq '/') {
+                my $delimiter = $c;
+                my $closed = 0;
+                $p++;
+
+                while ($p < $len) {
+                    my $ch = substr($s,$p,1);
+
+                    if ($ch eq '\\') {
+                        $p += 2;
+                        next;
+                    }
+
+                    $p++;
+
+                    if ($ch eq $delimiter) {
+                        $closed = 1;
+                        last;
+                    }
+                }
+
+                die "Unclosed quoted value"
+                    unless $closed;
+
+                next;
+            }
+
+            $depth++ if $c eq '{';
+            $depth-- if $c eq '}';
+            $p++;
+        }
+
+        die "Unbalanced braces" if $depth != 0;
+
+        push @blocks, {
+            type => $type,
+            start => $start,
+            end => $p,
+            text => substr($s,$start,$p-$start)
+        };
+    }
+
+    die "No sections found" unless @blocks;
+
+    return \@blocks;
+}
+
+sub block_text {
+    my ($blocks, $type) = @_;
+
+    return encode_json([
+        map { $_->{text} }
+        grep { $_->{type} eq $type }
+        @$blocks
+    ]);
+}
+
+my $prod = load_json(
+    "com-lma-prod-latest-fixed.json"
+);
+
+my $dev = load_json(
+    "non-lma-dev-latest-fixed.json"
+);
+
+my %hold = map { $_ => 1 } qw(
+    beats-squid-logs
+    beats-s3-output
+    beats-auditbeat-output
+    beats-packetbeat-output
+    beats-winlogbeat-output
+    beats-filebeat
+    sqs-input
+);
+
+die "sync-results already exists\n"
+    if -e "sync-results";
+
+mkdir "sync-results" or die $!;
+
+for my $dir (qw(
+    prod-current
+    dev-current
+    filter-candidates
+    missing-prod-reference
+)) {
+    mkdir "sync-results/$dir" or die $!;
+}
+
+open my $report, '>',
+    "sync-results/filter-comparison.csv"
+    or die $!;
+
+print $report "Pipeline,Filter_Status,Action\n";
+
+my %all = map { $_ => 1 }
+    (keys %$prod, keys %$dev);
+
+my %summary;
+
+for my $id (sort keys %all) {
+
+    die "Invalid pipeline ID: $id"
+        unless $id =~ /^[A-Za-z0-9_-]+$/;
+
+    my ($status, $action);
+
+    if (exists $prod->{$id}) {
+        save_file(
+            "sync-results/prod-current/$id.conf",
+            $prod->{$id}{pipeline}
+        );
+    }
+
+    if (exists $dev->{$id}) {
+        save_file(
+            "sync-results/dev-current/$id.conf",
+            $dev->{$id}{pipeline}
+        );
+    }
+
+    if (!exists $dev->{$id}) {
+
+        $status = "MISSING_IN_DEV";
+        $action = "PREPARE_NEW";
+
+        save_file(
+            "sync-results/missing-prod-reference/$id.conf",
+            $prod->{$id}{pipeline}
+        );
+
+    } elsif (!exists $prod->{$id}) {
+
+        $status = "DEV_ONLY";
+        $action = "RETAIN";
+
+    } else {
+
+        my $pconfig = $prod->{$id}{pipeline};
+        my $dconfig = $dev->{$id}{pipeline};
+
+        my $p = eval { sections($pconfig) };
+        my $d = eval { sections($dconfig) };
+
+        if (!$p || !$d) {
+
+            $status = "MANUAL_REVIEW";
+            $action = "CHECK_SECTIONS";
+
+        } elsif (
+            block_text($p,"filter") eq
+            block_text($d,"filter")
+        ) {
+
+            $status = "FILTER_MATCHED";
+            $action = "NO_FILTER_CHANGE";
+
+        } else {
+
+            $status = "FILTER_CHANGED";
+            $action = "REVIEW_CANDIDATE";
+
+            my @pf = grep {
+                $_->{type} eq "filter"
+            } @$p;
+
+            my @df = grep {
+                $_->{type} eq "filter"
+            } @$d;
+
+            if (@pf != @df) {
+
+                $action = "MANUAL_BLOCK_COUNT";
+
+            } elsif (
+                !$hold{$id} &&
+                $id ne "sqs-aws-waf"
+            ) {
+
+                my $merged = $dconfig;
+
+                for (my $i = $#df; $i >= 0; $i--) {
+                    substr(
+                        $merged,
+                        $df[$i]{start},
+                        $df[$i]{end} - $df[$i]{start},
+                        $pf[$i]{text}
+                    );
+                }
+
+                my $check = eval {
+                    sections($merged)
+                };
+
+                if (
+                    !$check ||
+                    block_text($check,"input") ne
+                    block_text($d,"input") ||
+                    block_text($check,"output") ne
+                    block_text($d,"output") ||
+                    block_text($check,"filter") ne
+                    block_text($p,"filter")
+                ) {
+
+                    $action = "MANUAL_REVIEW";
+
+                } else {
+
+                    save_file(
+                        "sync-results/filter-candidates/$id.conf",
+                        $merged
+                    );
+                }
+            }
+        }
+    }
+
+    $action = "ON_HOLD" if $hold{$id};
+
+    $action = "VERIFY_WAF_CORRECTION"
+        if $id eq "sqs-aws-waf";
+
+    print $report "$id,$status,$action\n";
+    print "$id : $status : $action\n";
+
+    $summary{$status}++;
+}
+
+close $report;
+
+print "\n===== COMPARISON SUMMARY =====\n";
+
+for my $status (sort keys %summary) {
+    print "$status : $summary{$status}\n";
+}
+
+print "\nPROD pipelines: ",scalar(keys %$prod),"\n";
+print "DEV pipelines: ",scalar(keys %$dev),"\n";
+print "\nReport: sync-results/filter-comparison.csv\n";
+PERL
+```
+
+## **Step 2 — Validate and execute**
+
+```
+perl -c sync_filters.pl
+```
+
+Expected output:
+
+```
+sync_filters.pl syntax OK
+```
+
+Then execute:
+
+```
+perl sync_filters.pl
+```
+
+## **Step 3 — Check the comparison summary**
+
+```
+awk -F, 'NR>1 {print $2}' sync-results/filter-comparison.csv | sort | uniq -c
+```
+
+Check the recommended actions separately:
+
+```
+awk -F, 'NR>1 {print $3}' sync-results/filter-comparison.csv | sort | uniq -c
+```
+
+| Result               | Meaning                                   |
+| -------------------- | ----------------------------------------- |
+| `FILTER_MATCHED`     | Complete filter blocks match              |
+| `FILTER_CHANGED`     | Filter differences identified             |
+| `REVIEW_CANDIDATE`   | Merged configuration generated for review |
+| `MISSING_IN_DEV`     | New pipeline required                     |
+| `DEV_ONLY`           | Retain existing pipeline                  |
+| `MANUAL_REVIEW`      | Requires separate review                  |
+| `MANUAL_BLOCK_COUNT` | Different number of filter blocks         |
+| `ON_HOLD`            | Excluded from automatic changes           |
+
+## **Step 4 — Check Lambda and WAF**
+
+```
+grep -E 'sqs-aws-lambda,|sqs-aws-waf,' sync-results/filter-comparison.csv
+```
+
+Check Chris's latest Lambda changes:
+
+```
+diff -u sync-results/dev-current/sqs-aws-lambda.conf sync-results/prod-current/sqs-aws-lambda.conf
+```
+
+Check the WAF correction:
+
+```
+grep -n 'country_iso_code' sync-results/prod-current/sqs-aws-waf.conf sync-results/dev-current/sqs-aws-waf.conf
+```
+
+## **Step 5 — Check the automatically generated files**
+
+```
+ls -lrt sync-results/filter-candidates/
+```
+
+Your directory structure will look like this:
+
+**refresh-2026-12-01/**
+
+com-lma-prod-latest-fixed.json
+
+non-lma-dev-latest-fixed.json
+
+fix_latest_json.pl
+
+sync_filters.pl
+
+**sync-results/**
+
+**prod-current/**
+
+Latest PROD configurations
+
+**dev-current/**
+
+Current rebuilt DEV configurations
+
+**filter-candidates/**
+
+Merged Non-LMA configurations
+
+**missing-prod-reference/**
+
+New pipeline reference files
+
+**filter-comparison.csv**
+
+Complete comparison report
+
+## **Step 6 — What this script changes**
+
+| Configuration                 | Source                          |
+| ----------------------------- | ------------------------------- |
+| Input blocks                  | Latest Non-LMA                  |
+| Complete filter blocks        | Latest Com-LMA                  |
+| Output blocks                 | Latest Non-LMA                  |
+| Pipeline settings             | Retained in latest Non-LMA JSON |
+| Environment-specific routing  | Preserved for separate review   |
+| Original local configurations | Untouched                       |
+
+The script does not connect to Elasticsearch or deploy any pipelines. It is a structural comparison utility, not a full Logstash parser, and has not been tested against your actual exports. Generated configurations require review before deployment.
+
+## **Step 7 — Remaining implementation plan**
+
+**IBM LMA-3785 recovery tracker**
+
+5/17
+
+Identify environment rebuild issue
+
+Identify correct Jenkins start-stop job
+
+Export latest Com-LMA pipelines
+
+Export latest Non-LMA pipelines
+
+Correct and validate JSON files
+
+Run complete filter synchronisation
+
+Review Lambda and WAF changes
+
+Review generated pipeline candidates
+
+Take fresh baseline snapshot
+
+Generate PUT requests
+
+Deploy existing pipeline updates
+
+Create missing pipelines
+
+Resolve S3 and Squid dependencies
+
+Validate runtime and ingestion
+
+Create final Logstash snapshot
+
+Update startup object library
+
+Raise MR for LMA-3785
+
+**For now, execute Steps 1–5 and share the comparison summary screenshot.** Based on the new results, we can prepare the remaining deployment requests in batches without repeating the previous manual comparison of all pipelines.
+
+Do not delete your earlier `updated-dev-pipelines` folder or generated deployment requests. We still need the previously prepared routing changes.
