@@ -1,0 +1,203 @@
+**Recovery Batch 4 has been successfully deployed and reload-validated in Non-LMA.** Your screenshots confirm 18 successful reloads overall, with zero failures.
+
+## **1. Recovery Batch 4 validation results**
+
+| Pipeline                        | Successes | Failures | Status |
+| ------------------------------- | --------- | -------- | ------ |
+| `beats-auditbeat`               | 1         | 0        | Passed |
+| `sqs-active-directory`          | 1         | 0        | Passed |
+| `sqs-aws-cloudtrail`            | 1         | 0        | Passed |
+| `sqs-aws-load-balancer`         | 1         | 0        | Passed |
+| `sqs-iacx-environment-tracking` | 1         | 0        | Passed |
+
+All five pipelines show `last_error: null` and `last_failure_timestamp: null`. Your Logstash log check also returned no matching ERROR or FATAL entries.
+
+LMA-3785 — Filter synchronisation recovery
+
+# **18 / 21**
+
+# **86%**
+
+Successful reloads
+
+# **18**
+
+Failed reloads
+
+# **0**
+
+Recovery Batch 1
+
+3/3
+
+Completed
+
+Recovery Batch 2
+
+5/5
+
+Completed
+
+Recovery Batch 3
+
+5/5
+
+Completed
+
+Recovery Batch 4
+
+5/5
+
+Completed
+
+Recovery Batch 5
+
+0/3
+
+Next
+
+## **2. Proceed with Recovery Batch 5**
+
+These are the final three pipelines from the 21 automatically generated filter synchronisation candidates.
+
+| Pipeline                       | Particular attention required                          |
+| ------------------------------ | ------------------------------------------------------ |
+| `sqs-aws-lambda`               | Latest filter changes made by Chris                    |
+| `beats-metricbeat`             | Metric processing and environment-specific enrichment  |
+| `beats-output-ingest-pipeline` | Preserve Non-LMA output and ingest pipeline references |
+
+For Lambda, use the latest Com-LMA export rather than the configuration downloaded last week.
+
+## **3. Prepare Batch 5 deployment requests**
+
+Execute on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p devtools-recovery-batch5
+```
+
+Copy the three generated requests:
+
+```
+for pipeline in sqs-aws-lambda beats-metricbeat beats-output-ingest-pipeline; do
+    cp "devtools-synced-requests/$pipeline.txt" devtools-recovery-batch5/
+done
+```
+
+Verify the files:
+
+```
+ls -lrt devtools-recovery-batch5/
+```
+
+Expected: Three TXT files.
+
+## **4. Perform pre-deployment checks**
+
+### **Check production hostnames and unresolved dependencies**
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' devtools-recovery-batch5/*.txt
+```
+
+Expected: No results.
+
+### **Check environment-specific changes**
+
+```
+for pipeline in sqs-aws-lambda beats-metricbeat beats-output-ingest-pipeline; do
+    echo "===== $pipeline ====="
+    diff -u "sync-results/dev-current/$pipeline.conf" "sync-results/filter-candidates/$pipeline.conf" | grep -E '^[+-].*(send_to|address|hosts|bucket|queue|dictionary_path|patterns_dir|Stage|role_arn|account|pipeline[[:space:]]*=>)'
+done
+```
+
+### **Review Lambda filter changes**
+
+```
+diff -u sync-results/dev-current/sqs-aws-lambda.conf sync-results/filter-candidates/sqs-aws-lambda.conf | less
+```
+
+Press `q` to exit.
+
+Pay particular attention to any removed Non-LMA-specific Lambda processing conditions. Follow Chris's recommendation to synchronise complete filter blocks, but retain any confirmed environment-specific requirements.
+
+## **5. Deploy Recovery Batch 5**
+
+Once the checks are satisfactory and the live configurations have not changed since export, open the requests:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch5/
+```
+
+Execute each PUT request individually in **Non-LMA Kibana Dev Tools only**.
+
+**Batch 5 deployment checklist**
+
+0/3
+
+sqs-aws-lambda
+
+beats-metricbeat
+
+beats-output-ingest-pipeline
+
+## **6. Validate on Logstash EC2**
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected after Batch 5, assuming no unrelated reloads or service restarts:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 21
+}
+```
+
+Validate individual pipelines:
+
+```
+for pipeline in sqs-aws-lambda beats-metricbeat beats-output-ingest-pipeline; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Check Logstash errors:
+
+```
+grep -iE '\[(ERROR|FATAL)[[:space:]]*\]' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+## **7. Remaining activities after Batch 5**
+
+| Activity                                    | Status                            |
+| ------------------------------------------- | --------------------------------- |
+| Baseline snapshot                           | Completed                         |
+| Latest Com-LMA and Non-LMA comparison       | Completed                         |
+| Recovery Batches 1–4                        | 18 pipelines validated            |
+| Recovery Batch 5                            | Next — 3 pipelines                |
+| `beats-elastic-agent`                       | Manual filter replacement         |
+| `sqs-aws-rds-metrics`                       | Manual filter replacement         |
+| `sqs-aws-waf`                               | Verify field reference correction |
+| Seven missing pipelines excluding S3 output | Pending                           |
+| `beats-s3-output`                           | On hold                           |
+| Three Beats output pipelines                | On hold — S3 dependency           |
+| `beats-filebeat` and `sqs-input`            | Pending routing dependencies      |
+| `beats-squid-logs`                          | On hold — team discussion         |
+| Functional ingestion validation             | Pending                           |
+| Final Logstash snapshot                     | Pending                           |
+| Startup object library update and MR        | Pending                           |
+
+**Complete Batch 5 next.** After that, I recommend taking an intermediate checkpoint snapshot to protect the 21 synchronised pipelines before proceeding with manual replacements and new pipeline creation.
+
+Do not update the startup object library with the intermediate snapshot. That should reference the final validated snapshot once all agreed changes are completed.
+
+Successful reloads confirm configuration acceptance, but end-to-end ingestion and filter behaviour still require validation.
