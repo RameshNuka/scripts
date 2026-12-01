@@ -1,0 +1,210 @@
+**Recovery Batch 3 has been successfully deployed and reload-validated in Non-LMA.** Your screenshots confirm 13 successful reloads overall, with zero failures.
+
+## **1. Recovery Batch 3 validation results**
+
+| Pipeline                | Successes | Failures | Reload time (UTC) |
+| ----------------------- | --------- | -------- | ----------------- |
+| `beats-db2-logs`        | 1         | 0        | 18:29:20          |
+| `beats-dell-boomi-logs` | 1         | 0        | 18:29:57          |
+| `beats-gitlab-logs`     | 1         | 0        | 18:30:04          |
+| `beats-jenkins-logs`    | 1         | 0        | 18:30:24          |
+| `beats-sftp-logs`       | 1         | 0        | 18:30:49          |
+
+All five pipelines show `last_error: null` and `last_failure_timestamp: null`. Your Logstash log check also returned no matching errors.
+
+Recovery deployment progress — LMA-3785
+
+# **13 / 21**
+
+# **62%**
+
+Successful reloads
+
+# **13**
+
+Failed reloads
+
+# **0**
+
+Recovery Batch 1
+
+3/3
+
+Completed
+
+Recovery Batch 2
+
+5/5
+
+Completed
+
+Recovery Batch 3
+
+5/5
+
+Completed
+
+Recovery Batch 4
+
+0/5
+
+Pending
+
+Recovery Batch 5
+
+0/3
+
+Pending
+
+## **2. Proceed with Recovery Batch 4**
+
+I recommend the following five existing pipelines for Batch 4, while keeping Lambda, Metricbeat and the ingest pipeline for Batch 5.
+
+| Pipeline                        | Action                          |
+| ------------------------------- | ------------------------------- |
+| `beats-auditbeat`               | Complete filter synchronisation |
+| `sqs-active-directory`          | Complete filter synchronisation |
+| `sqs-aws-cloudtrail`            | Complete filter synchronisation |
+| `sqs-aws-load-balancer`         | Complete filter synchronisation |
+| `sqs-iacx-environment-tracking` | Complete filter synchronisation |
+
+Continue retaining the existing Non-LMA inputs, outputs and pipeline settings.
+
+## **3. Prepare Batch 4 deployment requests**
+
+Execute on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p devtools-recovery-batch4
+```
+
+Copy the five generated requests:
+
+```
+for pipeline in beats-auditbeat sqs-active-directory sqs-aws-cloudtrail sqs-aws-load-balancer sqs-iacx-environment-tracking; do
+    cp "devtools-synced-requests/$pipeline.txt" devtools-recovery-batch4/
+done
+```
+
+Verify:
+
+```
+ls -lrt devtools-recovery-batch4/
+```
+
+Expected: **5 TXT files**.
+
+## **4. Perform pre-deployment checks**
+
+### **Check production hostnames and unresolved dependencies**
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' devtools-recovery-batch4/*.txt
+```
+
+Expected: No results.
+
+### **Check environment-specific configuration changes**
+
+```
+for pipeline in beats-auditbeat sqs-active-directory sqs-aws-cloudtrail sqs-aws-load-balancer sqs-iacx-environment-tracking; do
+    echo "===== $pipeline ====="
+    diff -u "sync-results/dev-current/$pipeline.conf" "sync-results/filter-candidates/$pipeline.conf" | grep -E '^[+-].*(send_to|address|hosts|bucket|queue|dictionary_path|patterns_dir|Stage|role_arn|account)'
+done
+```
+
+Pay particular attention to AWS account mappings, S3 bucket names, SQS queues and environment-specific values.
+
+For CloudTrail, changes to event fields such as `[bucket][name]` are different from actual S3 output destination changes.
+
+These are preliminary checks. Review the complete candidate filters and confirm their dependencies before deployment.
+
+## **5. Deploy Batch 4**
+
+Open the generated requests:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch4/
+```
+
+After completing the checks and confirming that the live DEV configurations have not changed since export, execute each PUT request individually in **Non-LMA Kibana Dev Tools only**.
+
+**Recovery Batch 4 deployment checklist**
+
+0/5
+
+beats-auditbeat
+
+sqs-active-directory
+
+sqs-aws-cloudtrail
+
+sqs-aws-load-balancer
+
+sqs-iacx-environment-tracking
+
+## **6. Validate Batch 4 on Logstash EC2**
+
+```
+LS_IP="172.25.183.56"
+```
+
+Check overall reload statistics:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected after Batch 4, assuming no unrelated reloads or restarts:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 18
+}
+```
+
+Validate individual pipelines:
+
+```
+for pipeline in beats-auditbeat sqs-active-directory sqs-aws-cloudtrail sqs-aws-load-balancer sqs-iacx-environment-tracking; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Check Logstash errors, including padded log-level formatting:
+
+```
+grep -iE '\[(ERROR|FATAL)[[:space:]]*\]' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+## **7. Remaining activities for LMA-3785**
+
+| Activity                         | Status                 |
+| -------------------------------- | ---------------------- |
+| Recovery baseline snapshot       | Completed              |
+| Latest PROD and DEV comparison   | Completed              |
+| Generate 21 deployment requests  | Completed              |
+| Recovery Batch 1, 2 and 3        | 13 pipelines completed |
+| Recovery Batch 4                 | **Next — 5 pipelines** |
+| Recovery Batch 5                 | Pending — 3 pipelines  |
+| Manual filter block replacements | Pending — 2 pipelines  |
+| WAF correction                   | Pending                |
+| Missing pipelines                | Pending — 8 pipelines  |
+| Parent routing configurations    | Pending                |
+| S3 output dependencies           | On hold                |
+| Squid pipeline                   | On hold                |
+| End-to-end ingestion validation  | Pending                |
+| Final Logstash snapshot          | Pending                |
+| Startup object library update    | Pending                |
+| Merge request                    | Pending                |
+
+**Proceed with Batch 4 pre-deployment checks now.** Once Batch 4 is successfully deployed, 18 of the 21 automatically synchronised pipelines will be reload-validated.
+
+Do not deploy `beats-auditbeat-output`, `beats-packetbeat-output` or `beats-winlogbeat-output` yet. Their S3 routing dependencies must be resolved separately.
+
+Successful reloads confirm configuration acceptance, not complete functional ingestion validation.
