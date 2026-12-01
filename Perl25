@@ -1,0 +1,372 @@
+The new filter synchronisation script has executed successfully. We now have a complete comparison between the latest Com-LMA PROD and your rebuilt Non-LMA DEV environment, including Chris's recent Lambda changes.
+
+## **1. Latest comparison results**
+
+Com-LMA PROD
+
+# **61**
+
+Existing pipelines
+
+Non-LMA DEV
+
+# **58**
+
+Existing pipelines
+
+Different filter configurations
+
+**27**
+
+Matching filter configurations
+
+**26**
+
+Missing in Non-LMA
+
+**8**
+
+Non-LMA only
+
+**5**
+
+66 unique pipeline IDs across both environments
+
+## **2. Revised action plan**
+
+Your second screenshot provides the following action summary:
+
+| Action                | Count  | Next step                         |
+| --------------------- | ------ | --------------------------------- |
+| REVIEW_CANDIDATE      | 21     | Review generated configurations   |
+| NO_FILTER_CHANGE      | 23     | No filter update needed           |
+| MANUAL_BLOCK_COUNT    | 2      | Replace complete filters manually |
+| ON_HOLD               | 7      | Resolve outstanding dependencies  |
+| PREPARE_NEW           | 7      | Prepare new pipelines             |
+| RETAIN                | 5      | Keep Non-LMA configurations       |
+| VERIFY_WAF_CORRECTION | 1      | Correct and validate WAF          |
+| **Total**             | **66** |                                   |
+
+This is better than the earlier manual comparison because the script has identified complete filter differences, rather than requiring you to inspect and transfer every individual change.
+
+The 21 generated candidates are not deployed yet, and matching filters do not necessarily mean the input and output configurations are identical.
+
+## **3. Pipelines requiring special attention**
+
+| Pipeline                       | Finding                           | Action                                                                |
+| ------------------------------ | --------------------------------- | --------------------------------------------------------------------- |
+| `sqs-aws-lambda`               | Latest PROD filter differs        | Include Chris's changes                                               |
+| `sqs-aws-waf`                  | Filter differs                    | Verify missing bracket correction                                     |
+| `beats-elastic-agent`          | Different number of filter blocks | Manual replacement                                                    |
+| `sqs-aws-rds-metrics`          | Different number of filter blocks | Manual replacement                                                    |
+| `beats-metricbeat`             | Filter difference identified      | Review again                                                          |
+| `beats-output-ingest-pipeline` | Filter difference identified      | Review against earlier decision to retain ingest pipeline differences |
+| `beats-squid-logs`             | Filter differs                    | On hold                                                               |
+
+The Lambda diff also shows that the existing DEV configuration contains logic for `/aws/lambda/sre-lambda-metrics` that differs from PROD. Check whether this is required specifically in Non-LMA before replacing the entire filter.
+
+## **4. Check all 21 generated configurations**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+List the candidates:
+
+```
+grep ',REVIEW_CANDIDATE$' sync-results/filter-comparison.csv
+```
+
+Check the generated files:
+
+```
+ls -lrt sync-results/filter-candidates/
+```
+
+```
+find sync-results/filter-candidates -name '*.conf' | wc -l
+```
+
+Expected count: **21**.
+
+Check for production Elasticsearch hostnames:
+
+```
+grep -niE 'elastic\.lm\.com\.' sync-results/filter-candidates/*.conf
+```
+
+Expected: No results.
+
+Also verify the WAF correction:
+
+```
+grep -n 'country_iso_code' sync-results/prod-current/sqs-aws-waf.conf sync-results/dev-current/sqs-aws-waf.conf
+```
+
+## **5. Generate all 21 Dev Tools PUT requests**
+
+This time, there is no need to create a separate Perl script for every batch. We can generate all 21 requests together locally and deploy them in controlled batches after reviewing them.
+
+The following script uses the **latest Non-LMA JSON**, rather than your previous export, to retain the pipeline settings.
+
+Copy and paste:
+
+```
+cat > generate_synced_requests.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+
+umask 0077;
+
+sub read_file {
+    my ($file) = @_;
+
+    open my $fh, '<:encoding(UTF-8)', $file
+        or die "Cannot open $file: $!";
+
+    local $/;
+    return <$fh>;
+}
+
+my $json = JSON::PP->new->canonical->pretty;
+
+my $dev = $json->decode(
+    read_file("non-lma-dev-latest-fixed.json")
+);
+
+my $username = $ENV{DEV_USER}
+    or die "Set DEV_USER first\n";
+
+die "Invalid username\n"
+    if $username eq "your-dev-username";
+
+my $timestamp = strftime(
+    "%Y-%m-%dT%H:%M:%S.000Z", gmtime
+);
+
+my $dir = "devtools-synced-requests";
+
+die "$dir already exists\n"
+    if -e $dir;
+
+mkdir $dir or die $!;
+
+my %hold = map { $_ => 1 } qw(
+    beats-squid-logs
+    beats-s3-output
+    beats-auditbeat-output
+    beats-packetbeat-output
+    beats-winlogbeat-output
+    beats-filebeat
+    sqs-input
+    sqs-aws-waf
+);
+
+open my $report, '<',
+    "sync-results/filter-comparison.csv"
+    or die $!;
+
+my $count = 0;
+
+while (my $line = <$report>) {
+
+    chomp $line;
+
+    my ($id, $status, $action) =
+        split /,/, $line;
+
+    next unless
+        $action eq "REVIEW_CANDIDATE";
+
+    next if $hold{$id};
+
+    die "Invalid pipeline ID\n"
+        unless $id =~ /^[A-Za-z0-9_-]+$/;
+
+    die "Missing DEV pipeline: $id\n"
+        unless exists $dev->{$id};
+
+    my $config = read_file(
+        "sync-results/filter-candidates/$id.conf"
+    );
+
+    die "Empty configuration: $id\n"
+        unless $config =~ /\S/;
+
+    die "PROD hostname detected: $id\n"
+        if $config =~ /elastic\.lm\.com\./i;
+
+    my $body = {
+        description =>
+            $dev->{$id}{description} // "",
+        pipeline => $config,
+        pipeline_metadata =>
+            $dev->{$id}{pipeline_metadata},
+        pipeline_settings =>
+            $dev->{$id}{pipeline_settings},
+        last_modified => $timestamp,
+        username => $username
+    };
+
+    for my $field (
+        qw(pipeline_metadata pipeline_settings)
+    ) {
+        die "Invalid $field for $id\n"
+            unless ref($body->{$field}) eq 'HASH';
+    }
+
+    my $file = "$dir/$id.txt";
+
+    open my $out, '>:encoding(UTF-8)', $file
+        or die $!;
+
+    print $out "PUT /_logstash/pipeline/$id\n";
+    print $out $json->encode($body);
+    print $out "\n";
+
+    close $out or die $!;
+
+    print "GENERATED: $file\n";
+
+    $count++;
+}
+
+close $report;
+
+print "\nTotal requests generated: $count\n";
+print "Review required before deployment.\n";
+PERL
+```
+
+### **Execute the script**
+
+Check your username:
+
+```
+echo "$DEV_USER"
+```
+
+If it is empty, export your actual Non-LMA username again.
+
+```
+perl -c generate_synced_requests.pl
+
+perl generate_synced_requests.pl
+```
+
+Expected result:
+
+```
+Total requests generated: 21
+Review required before deployment.
+```
+
+Verify:
+
+```
+ls -lrt devtools-synced-requests/
+```
+
+This script only generates local PUT request files. It does not deploy anything.
+
+## **6. Take a fresh baseline snapshot**
+
+Since the environment has been rebuilt, take another baseline snapshot before redeployment.
+
+Execute in **Non-LMA Kibana Dev Tools**, after confirming you are connected to the correct DEV cluster:
+
+```
+POST /_snapshot/s3_repo_logstash_pipelines/_verify
+```
+
+If successful, execute:
+
+```
+PUT /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-recovery-baseline-lma-3785-2026-12-01?wait_for_completion=true
+{
+  "indices": "-*",
+  "include_global_state": false,
+  "feature_states": [
+    "logstash_management"
+  ],
+  "ignore_unavailable": false,
+  "partial": false,
+  "metadata": {
+    "ticket": "LMA-3785",
+    "environment": "non-lma",
+    "description": "Baseline before pipeline synchronisation following environment rebuild"
+  }
+}
+```
+
+Validate:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-recovery-baseline-lma-3785-2026-12-01?filter_path=snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards
+```
+
+Confirm `SUCCESS`, `.logstash` included, successful shards greater than zero and zero failed shards.
+
+## **7. Revised deployment plan**
+
+| Batch                | Scope                                           | Count  |
+| -------------------- | ----------------------------------------------- | ------ |
+| Batch 1              | Automatically synchronised filter candidates    | 21     |
+| Batch 2              | Manual filter block replacements                | 2      |
+| Batch 3              | WAF correction                                  | 1      |
+| Batch 4              | New pipelines without outstanding S3 dependency | 7      |
+| Batch 5              | S3-dependent and parent routing changes         | 6      |
+| On hold              | Squid logs                                      | 1      |
+| **Total candidates** |                                                 | **38** |
+
+The 38 candidates require review; not all necessarily require deployment. Some filter differences may be intentional, and some pending routing changes may require additional work.
+
+## **8. Implementation tracker**
+
+**IBM LMA-3785 — Revised implementation**
+
+3/17
+
+Latest PROD and DEV exports
+
+JSON formatting correction
+
+Automated complete filter comparison
+
+Generate 21 PUT requests
+
+Fresh recovery baseline snapshot
+
+Review and deploy approved filter candidates
+
+Validate latest Lambda changes
+
+Manual replacement of two pipelines
+
+WAF correction
+
+Create seven independent new pipelines
+
+Resolve S3 dependencies
+
+Resolve parent routing changes
+
+Resolve Squid pipeline differences
+
+Final runtime and ingestion validation
+
+Final Logstash snapshot
+
+Update startup object library
+
+Raise merge request
+
+**For now, generate the 21 PUT requests and take the fresh baseline snapshot.**
+
+Do not deploy all 21 together yet. Review the generated configurations for environment-specific logic, particularly Lambda, Metricbeat and the ingest pipeline. The structural comparison script has executed successfully, but it does not provide full Logstash syntax or functional validation.
+
+Also, continue using the Jenkins dynamic start-stop job for daily startup rather than `destroy-then-apply`.
