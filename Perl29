@@ -1,0 +1,200 @@
+**Recovery Batch 2 has been successfully deployed and reload-validated in Non-LMA.** All five pipelines show successful reloads, with zero failures and no reported reload errors.
+
+## **1. Batch 2 validation results**
+
+| Pipeline             | Successes | Failures | Reload time (UTC) |
+| -------------------- | --------- | -------- | ----------------- |
+| `beats-apm`          | 1         | 0        | 18:18:52          |
+| `beats-doc-man-logs` | 1         | 0        | 18:19:09          |
+| `beats-privacyidea`  | 1         | 0        | 18:19:29          |
+| `beats-was-logs`     | 1         | 0        | 18:19:44          |
+| `beats-winlogbeat`   | 1         | 0        | 18:20:06          |
+
+All five pipelines show:
+
+- `last_error: null`
+- `last_failure_timestamp: null`
+- No ERROR or FATAL entries returned by your Logstash log check.
+
+Recovery deployment progress
+
+# **8 / 21**
+
+## **38%**
+
+Recovery Batch 1
+
+3/3
+
+Completed
+
+Recovery Batch 2
+
+5/5
+
+Completed
+
+Recovery Batch 3
+
+0/5
+
+Next
+
+Recovery Batch 4
+
+0/5
+
+Pending
+
+Recovery Batch 5
+
+0/3
+
+Pending
+
+## **2. Proceed with Recovery Batch 3**
+
+We can follow the previous deployment sequence for the next five pipelines.
+
+| Pipeline                | Action                          |
+| ----------------------- | ------------------------------- |
+| `beats-db2-logs`        | Complete filter synchronisation |
+| `beats-dell-boomi-logs` | Complete filter synchronisation |
+| `beats-gitlab-logs`     | Complete filter synchronisation |
+| `beats-jenkins-logs`    | Complete filter synchronisation |
+| `beats-sftp-logs`       | Complete filter synchronisation |
+
+## **3. Prepare Batch 3 requests**
+
+Execute on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p devtools-recovery-batch3
+```
+
+Copy the newly generated requests:
+
+```
+for pipeline in beats-db2-logs beats-dell-boomi-logs beats-gitlab-logs beats-jenkins-logs beats-sftp-logs; do
+    cp "devtools-synced-requests/$pipeline.txt" devtools-recovery-batch3/
+done
+```
+
+Verify:
+
+```
+ls -lrt devtools-recovery-batch3/
+```
+
+Expected: Five TXT files.
+
+## **4. Perform pre-deployment checks**
+
+Check for production hostnames, unresolved S3 routing and placeholder usernames:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' devtools-recovery-batch3/*.txt
+```
+
+Expected: No results.
+
+Check changes affecting pipeline routing and environment-specific resources:
+
+```
+for pipeline in beats-db2-logs beats-dell-boomi-logs beats-gitlab-logs beats-jenkins-logs beats-sftp-logs; do
+    echo "===== $pipeline ====="
+    diff -u "sync-results/dev-current/$pipeline.conf" "sync-results/filter-candidates/$pipeline.conf" | grep -E '^[+-].*(send_to|address|hosts|bucket|queue|dictionary_path|patterns_dir|Stage)'
+done
+```
+
+For `beats-sftp-logs`, bucket and queue field mappings may appear in the filter differences. These are acceptable if they represent event field normalisation rather than changes to actual AWS destinations.
+
+Also review the complete candidate configurations for custom patterns, environment-specific logic and dependencies. The above checks alone are not sufficient to validate them.
+
+## **5. Deploy Batch 3**
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch3/
+```
+
+After reviewing the configurations and confirming no intervening changes in live DEV, execute each PUT request individually in **Non-LMA Kibana Dev Tools**.
+
+**Recovery Batch 3 deployment checklist**
+
+0/5
+
+beats-db2-logs
+
+beats-dell-boomi-logs
+
+beats-gitlab-logs
+
+beats-jenkins-logs
+
+beats-sftp-logs
+
+## **6. Validate on Logstash EC2**
+
+Continue using your current rebuilt environment.
+
+```
+LS_IP="172.25.183.56"
+```
+
+Check overall reload statistics:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected after Batch 3, assuming no unrelated reloads or restarts:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 13
+}
+```
+
+Validate individual pipelines:
+
+```
+for pipeline in beats-db2-logs beats-dell-boomi-logs beats-gitlab-logs beats-jenkins-logs beats-sftp-logs; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Check Logstash errors:
+
+```
+grep -iE '\[ERROR\]|\[FATAL\]' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+## **7. Remaining implementation**
+
+| Activity                               | Status           |
+| -------------------------------------- | ---------------- |
+| Recovery baseline snapshot             | Completed        |
+| Latest PROD/DEV comparison             | Completed        |
+| Generate 21 PUT requests               | Completed        |
+| Recovery Batch 1 — 3 pipelines         | Completed        |
+| Recovery Batch 2 — 5 pipelines         | Completed        |
+| Recovery Batch 3 — 5 pipelines         | **Execute next** |
+| Recovery Batch 4 — 5 pipelines         | Pending          |
+| Lambda, Metricbeat and ingest pipeline | Pending          |
+| Manual filter replacements — 2         | Pending          |
+| WAF correction                         | Pending          |
+| New pipelines — 8                      | Pending          |
+| S3 and parent routing dependencies     | Pending          |
+| Squid pipeline                         | On hold          |
+| End-to-end ingestion validation        | Pending          |
+| Final Logstash snapshot                | Pending          |
+| Startup object library update and MR   | Pending          |
+
+**Proceed with Recovery Batch 3 after the pre-deployment checks.** Once validated, we will have 13 of the 21 automatically synchronised pipelines deployed.
+
+There is no need to restart Logstash or rebuild the EC2 environment. Successful reloads confirm configuration acceptance, but functional log processing and ingestion validation remain outstanding.
