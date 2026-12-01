@@ -1,0 +1,73 @@
+### 1\. Jira ticket update – LMA-3785
+
+**Progress Update – 01 December 2026**
+
+- Completed the comparison of all 61 Com-LMA and 58 Non-LMA Logstash pipelines.
+- Identified 8 missing pipelines and 25 existing pipelines requiring configuration updates.
+- Completed the pre-change snapshot of the Non-LMA Logstash system index and verified the snapshot successfully.
+- Successfully deployed 20 existing pipeline updates in Non-LMA through Batches 1, 2, 3 and 4A, with successful Logstash configuration reloads and no reported reload failures.
+- Retained Non-LMA-specific Elasticsearch output configurations.
+
+**Outstanding Activities:**
+
+- Update the remaining 5 existing pipelines and create 8 new pipelines.
+- Confirm S3 bucket configurations before deploying the S3-dependent pipelines.
+- Validate downstream pipeline dependencies before updating the parent routing pipelines.
+- Review the `beats-squid-logs` configuration with the team before implementing any changes.
+- Complete end-to-end validation, create the final Logstash snapshot, update the startup object library repository and raise the MR.
+
+**Status:** In Progress.
+
+### 2\. Stand-up call update
+
+You can say this naturally during the call:
+
+Yesterday, I continued working on the Non-LMA Logstash pipeline synchronisation. I completed the pipeline comparison, took a pre-change snapshot and successfully deployed 20 existing pipeline updates in Non-LMA, with no reported reload failures.
+
+Today, I will focus on creating the missing pipelines and completing the remaining configuration updates.
+
+I need confirmation from the team regarding the S3 bucket configurations and the Squid logs pipeline before proceeding with those changes. Once all the updates and validations are completed, I will take the final snapshot, update the startup object library and raise the merge request.
+
+### 3\. Current progress for your reference
+
+### 20 / 33
+
+61% deployed
+
+Existing pipeline updates
+
+20 / 25
+
+New pipeline creations
+
+0 / 8
+
+Pre-change snapshot
+
+Successful
+
+Reload failures
+
+None reported
+
+End-to-end validation
+
+Pending
+
+Final snapshot
+
+Pending
+
+Startup object library MR
+
+Pending
+
+### 4\. Points to discuss with the team
+
+* S3 buckets: Can Non-LMA use the same S3 buckets configured in Com-LMA, or are separate buckets available?
+
+* Squid logs: Should the existing Non-LMA filter be retained or aligned with Com-LMA?
+
+* Existing routing: Confirm the receiving pipelines for `sqs-threat-intel-abuse-misp` and `sqs-ip-list`.
+
+Keep the Jira ticket In Progress. The configuration reloads are successful as reported, but new pipeline creation, end-to-end ingestion validation, the final snapshot and the MR are still outstanding.
