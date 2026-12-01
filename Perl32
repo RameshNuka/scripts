@@ -1,0 +1,165 @@
+**Recovery Batch 5 has been successfully deployed and reload-validated in Non-LMA.** All 21 automatically synchronised pipeline configurations have now been recovered following the environment rebuild.
+
+## **1. Batch 5 validation results**
+
+| Pipeline                       | Successful reloads | Failures | Status |
+| ------------------------------ | ------------------ | -------- | ------ |
+| `sqs-aws-lambda`               | 1                  | 0        | Passed |
+| `beats-metricbeat`             | 1                  | 0        | Passed |
+| `beats-output-ingest-pipeline` | 1                  | 0        | Passed |
+
+All three pipelines show `last_error: null` and `last_failure_timestamp: null`. The Logstash log check returned no matching ERROR or FATAL entries.
+
+LMA-3785 — Automated filter synchronisation recovery
+
+# **21 / 21**
+
+# **100%**
+
+Successful reloads
+
+# **21**
+
+Failed reloads
+
+# **0**
+
+Recovery Batch 1
+
+3/3
+
+Completed
+
+Recovery Batch 2
+
+5/5
+
+Completed
+
+Recovery Batch 3
+
+5/5
+
+Completed
+
+Recovery Batch 4
+
+5/5
+
+Completed
+
+Recovery Batch 5
+
+3/3
+
+Completed
+
+This completes the automated filter synchronisation phase, not the entire LMA-3785 ticket. Functional ingestion validation and the remaining pipeline changes are still outstanding.
+
+## **2. Take an intermediate checkpoint snapshot now**
+
+Before making further changes, back up the current `.logstash` system index containing all 58 existing Non-LMA pipeline configurations, including the 21 updated pipelines.
+
+Execute in **Non-LMA Kibana Dev Tools only**.
+
+### **Step 1 — Create checkpoint snapshot**
+
+```
+PUT /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-checkpoint-lma-3785-2026-12-01?wait_for_completion=true
+{
+  "indices": "-*",
+  "include_global_state": false,
+  "feature_states": [
+    "logstash_management"
+  ],
+  "ignore_unavailable": false,
+  "partial": false,
+  "metadata": {
+    "ticket": "LMA-3785",
+    "environment": "non-lma",
+    "description": "Checkpoint after successful recovery and reload validation of 21 synchronised Logstash pipelines"
+  }
+}
+```
+
+This uses the same feature-state backup approach as your earlier successful baseline snapshot.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+### **Step 2 — Verify the snapshot**
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-checkpoint-lma-3785-2026-12-01?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards,snapshots.failures
+```
+
+Expected:
+
+```
+"state": "SUCCESS",
+"indices": [
+  ".logstash"
+],
+"shards": {
+  "total": 1,
+  "failed": 0,
+  "successful": 1
+}
+```
+
+Capture the response as evidence.
+
+### **Step 3 — Export the current pipelines**
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response locally in your `refresh-2026-12-01` folder as:
+
+```
+non-lma-dev-post-recovery-batch5.json
+```
+
+Keep the original baseline export as well.
+
+## **3. Remaining pipeline activities**
+
+| Activity                          | Count | Status    |
+| --------------------------------- | ----- | --------- |
+| Automated filter synchronisation  | 21    | Completed |
+| Manual filter block replacements  | 2     | Pending   |
+| WAF correction                    | 1     | Pending   |
+| New pipelines excluding S3 output | 7     | Pending   |
+| Parent routing pipelines          | 2     | Pending   |
+| S3 output and dependent pipelines | 4     | On hold   |
+| Squid pipeline                    | 1     | On hold   |
+| Functional ingestion validation   | —     | Pending   |
+| Final snapshot                    | —     | Pending   |
+| Startup object library update     | —     | Pending   |
+
+## **4. Recommended next execution order**
+
+| Phase | Activity                                                                  |
+| ----- | ------------------------------------------------------------------------- |
+| 6     | Manual synchronisation of `beats-elastic-agent` and `sqs-aws-rds-metrics` |
+| 7     | `sqs-aws-waf` correction and synchronisation                              |
+| 8     | Create seven missing pipelines, deploying downstream dependencies first   |
+| 9     | Update `beats-filebeat` and `sqs-input` routing                           |
+| 10    | Resolve S3 output and Squid pipeline dependencies with Chris              |
+| 11    | Final comparison and functional validation                                |
+| 12    | Final snapshot and startup object library update                          |
+| 13    | Raise merge request and update Jira                                       |
+
+## **5. Important precautions**
+
+- Do not execute Jenkins `destroy-then-apply` again.
+- Use `environment-dynamic-start-stop-job` for overnight shutdown recovery.
+- Do not modify Com-LMA production configurations.
+- Do not update the startup object library with the intermediate checkpoint snapshot.
+- Preserve the existing `beats-squid-logs` configuration until the team discussion.
+
+**For now, complete the checkpoint snapshot and verification.** Once that is successful, proceed with Phase 6, covering the two pipelines requiring manual filter block replacement.
