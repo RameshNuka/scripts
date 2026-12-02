@@ -1,0 +1,110 @@
+The screenshots confirm that **five upstream routing entries are missing in Non-LMA**. Although we have created all seven new pipelines, some are not yet connected to their upstream pipelines.
+
+## **1. Routing comparison results**
+
+| Destination pipeline             | Upstream pipeline | Non-LMA routing        |
+| -------------------------------- | ----------------- | ---------------------- |
+| `beats-cds-logs`                 | beats-filebeat    | Missing                |
+| `beats-power-bi`                 | beats-filebeat    | Present                |
+| `sqs-aws-glue-logs`              | sqs-input         | Missing                |
+| `sqs-aws-fsx`                    | sqs-input         | Missing                |
+| `sqs-aws-eks-control-plane-logs` | sqs-input         | Missing                |
+| `sqs-aws-guardduty-logs`         | sqs-input         | Missing                |
+| `beats-s3-output`                | beats-filebeat    | Intentionally excluded |
+
+Power BI routing already exists at line 89 in Non-LMA, so no additional route is required.
+
+## **2. Batch 10B implementation approach**
+
+Following Chris's recommendation, we will retain the synchronised filter blocks and preserve the existing Non-LMA-specific routing.
+
+Existing
+
+Prepare now
+
+Pending integration validation
+
+## **3. Extract the exact PROD routing conditions**
+
+Run the following on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+### **For beats-filebeat**
+
+```
+grep -n -B 5 -A 5 'send_to => "beats-cds-logs"' \
+sync-results/prod-current/beats-filebeat.conf
+```
+
+Also check the existing Power BI routing condition:
+
+```
+for env in sync-results/prod-current batch10b-current-dev; do
+    echo "===== $env ====="
+    grep -n -B 5 -A 5 'send_to => "beats-power-bi"' \
+    "$env/beats-filebeat.conf"
+done
+```
+
+### **For sqs-input**
+
+```
+grep -n -B 5 -A 5 -E \
+'send_to => "(sqs-aws-glue-logs|sqs-aws-fsx|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs)"' \
+sync-results/prod-current/sqs-input.conf
+```
+
+Check the current DEV routing towards the end of the configuration:
+
+```
+sed -n '175,210p' \
+batch10b-current-dev/sqs-input.conf
+```
+
+These commands will show the actual `if` and `else if` routing conditions, which are not visible in your current screenshots.
+
+## **4. Prepare Batch 10B working files**
+
+Copy the latest deployed Non-LMA configurations into the working directory.
+
+```
+cp batch10b-current-dev/beats-filebeat.conf \
+batch10b-routing-pipelines/
+
+cp batch10b-current-dev/sqs-input.conf \
+batch10b-routing-pipelines/
+```
+
+Validate:
+
+```
+ls -lrt batch10b-routing-pipelines/
+```
+
+Open in VS Code:
+
+```
+open -a "Visual Studio Code" batch10b-routing-pipelines/
+```
+
+## **5. What we must retain**
+
+| Configuration             | Action                     |
+| ------------------------- | -------------------------- |
+| Input blocks              | Retain Non-LMA             |
+| Filter blocks             | No changes                 |
+| Existing output routing   | Retain Non-LMA             |
+| DEV-only routing          | Retain                     |
+| CDS, FSx and Glue routing | Add after condition review |
+| EKS and GuardDuty routing | Prepare; defer activation  |
+| S3 output routing         | Do not add                 |
+| Pipeline settings         | Retain Non-LMA             |
+
+**Do not copy the entire PROD output block**, because it contains environment-specific differences, including S3 output routing, and would risk removing existing Non-LMA routes.
+
+Execute Steps 3 and 4 and share the output of the routing conditions. Based on those conditions, we can identify the exact additions required for both pipelines without modifying the filters.
+
+Your post-Batch 10A snapshot is already successful, so we have a recovery point before making these changes.
