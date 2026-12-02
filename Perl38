@@ -1,0 +1,106 @@
+**Recovery Batch 6 is successfully deployed and reload-validated.** Your latest screenshot confirms that both pipelines have loaded without any configuration reload failures.
+
+## **1. Batch 6 validation results**
+
+**Logstash health**
+
+GREEN
+
+Successful reloads
+
+# **2**
+
+Failed reloads
+
+# **0**
+
+**beats-elastic-agent**
+
+Successful reload · 12:56:48 UTCFailures: 0 · Last error: null
+
+**sqs-aws-rds-metrics**
+
+Successful reload · 12:57:02 UTCFailures: 0 · Last error: null
+
+The Elasticsearch connectivity errors shown at **09:33–09:34** occurred before your Batch 6 deployment at **12:56–12:57**.
+
+Run this final check to exclude the morning startup errors:
+
+```
+awk '$0 >= "[2026-12-02T12:45:00" && $0 ~ /\[(ERROR|FATAL)[[:space:]]*\]/' /var/log/logstash/logstash-plain.log
+```
+
+If there is no output, proceed with Batch 7.
+
+## **2. Overall progress — LMA-3785**
+
+Existing pipelines requiring filter synchronisation
+
+# **23 / 27**
+
+**85.2%**
+
+23 pipelines deployed and reload-validated
+
+| Batch                         | Pipelines | Status    |
+| ----------------------------- | --------- | --------- |
+| Recovery Batch 1              | 3         | Completed |
+| Recovery Batch 2              | 5         | Completed |
+| Recovery Batch 3              | 5         | Completed |
+| Recovery Batch 4              | 5         | Completed |
+| Recovery Batch 5              | 3         | Completed |
+| Recovery Batch 6              | 2         | Completed |
+| Batch 7 — AWS WAF             | 1         | Next      |
+| New pipelines                 | 7         | Pending   |
+| Parent routing pipelines      | 2         | Pending   |
+| S3-related dependencies       | —         | On hold   |
+| Squid pipeline                | 1         | On hold   |
+| Final snapshot                | —         | Pending   |
+| Startup object library update | —         | Pending   |
+
+## **3. Next step — Batch 7:&#x20;**`sqs-aws-waf`
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+Check the Com-LMA WAF filter:
+
+```
+grep -nE 'clientIp|country_iso_code|country' sync-results/prod-current/sqs-aws-waf.conf
+```
+
+Check the existing Non-LMA WAF filter:
+
+```
+grep -nE 'clientIp|country_iso_code|country' sync-results/dev-current/sqs-aws-waf.conf
+```
+
+Check the number of filter blocks:
+
+```
+for env in prod-current dev-current; do
+    echo "===== $env ====="
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "sync-results/$env/sqs-aws-waf.conf"
+done
+```
+
+We will follow the same approach agreed with Chris:
+
+- Replace the complete filter block with the latest Com-LMA filter.
+- Retain Non-LMA input and output blocks.
+- Correct the missing square bracket in the country field reference, if still present.
+- Preserve existing Non-LMA pipeline settings.
+- Deploy and validate the reload.
+
+The correct field reference is:
+
+```
+rename => [ "country", "[client][geo][country_iso_code]" ]
+```
+
+**Share the output of these three checks to proceed with Batch 7.**
+
+There is no need to restart Logstash or rebuild the environment. Batch 6 configuration loading is confirmed; functional event processing validation remains outstanding.
