@@ -1,0 +1,220 @@
+Your screenshots confirm that all three pipelines can be prepared using **Chris's approach of copying complete production filter blocks while retaining Non-LMA inputs and outputs.**
+
+## **1. Validation results**
+
+| Pipeline           | PROD filters | DEV filters | Action                 |
+| ------------------ | ------------ | ----------- | ---------------------- |
+| `beats-filebeat`   | 1            | 1           | Copy complete filter   |
+| `beats-squid-logs` | 3            | 3           | Copy all three filters |
+| `sqs-input`        | 1            | 1           | Copy complete filter   |
+
+The dependency check also confirms why we should retain the existing DEV output blocks.
+
+| Pipeline           | Production dependency              | Resolution         |
+| ------------------ | ---------------------------------- | ------------------ |
+| `beats-filebeat`   | `beats-s3-output`                  | Retain DEV outputs |
+| `beats-squid-logs` | Production Elasticsearch hostnames | Retain DEV outputs |
+| `sqs-input`        | EKS and GuardDuty routing          | Retain DEV outputs |
+
+These dependencies appear in the production **output sections**, not in the filter sections, based on the line numbers in your screenshots.
+
+We can therefore prepare Batch 9 without copying these production output dependencies. However, we still need to check that the production filters do not remove DEV-specific routing fields, particularly in `sqs-input`.
+
+## **2. Prepare the Batch 9 configurations**
+
+Run the following on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p batch9-filter-pipelines
+mkdir -p devtools-recovery-batch9
+```
+
+Based on the line numbers confirmed in your screenshots, we can extract the complete filter sections without modifying individual rules.
+
+### **beats-filebeat**
+
+```
+{
+    sed -n '1,13p' sync-results/dev-current/beats-filebeat.conf
+    sed -n '14,31p' sync-results/prod-current/beats-filebeat.conf
+    sed -n '31,$p' sync-results/dev-current/beats-filebeat.conf
+} > batch9-filter-pipelines/beats-filebeat.conf
+```
+
+### **beats-squid-logs**
+
+Copy all three production filter blocks.
+
+```
+{
+    sed -n '1,8p' sync-results/dev-current/beats-squid-logs.conf
+    sed -n '8,166p' sync-results/prod-current/beats-squid-logs.conf
+    sed -n '95,$p' sync-results/dev-current/beats-squid-logs.conf
+} > batch9-filter-pipelines/beats-squid-logs.conf
+```
+
+### **sqs-input**
+
+```
+{
+    sed -n '1,7p' sync-results/dev-current/sqs-input.conf
+    sed -n '7,120p' sync-results/prod-current/sqs-input.conf
+    sed -n '141,$p' sync-results/dev-current/sqs-input.conf
+} > batch9-filter-pipelines/sqs-input.conf
+```
+
+These commands use the exact line numbers from your screenshots. Do not use them if the source files have subsequently changed.
+
+## **3. Validate the generated configurations**
+
+```
+ls -lrt batch9-filter-pipelines/
+```
+
+Check the configuration structure:
+
+```
+for pipeline in beats-filebeat beats-squid-logs sqs-input; do
+    echo "===== $pipeline ====="
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "batch9-filter-pipelines/$pipeline.conf"
+done
+```
+
+Expected block counts:
+
+| Pipeline           | Input | Filter | Output |
+| ------------------ | ----- | ------ | ------ |
+| `beats-filebeat`   | 1     | 1      | 2      |
+| `beats-squid-logs` | 1     | 3      | 1      |
+| `sqs-input`        | 1     | 1      | 1      |
+
+## **4. Validate that DEV inputs and outputs are unchanged**
+
+Run this comparison:
+
+```
+for pipeline in beats-filebeat beats-squid-logs sqs-input; do
+    echo "===== $pipeline ====="
+
+    diff -u \
+    <(sed '/^filter[[:space:]]*{/,$d' "sync-results/dev-current/$pipeline.conf") \
+    <(sed '/^filter[[:space:]]*{/,$d' "batch9-filter-pipelines/$pipeline.conf")
+
+    diff -u \
+    <(sed -n '/^output[[:space:]]*{/,$p' "sync-results/dev-current/$pipeline.conf") \
+    <(sed -n '/^output[[:space:]]*{/,$p' "batch9-filter-pipelines/$pipeline.conf")
+done
+```
+
+**Expected result:** Only the pipeline names should appear, with no differences.
+
+Also check for unwanted production references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|your-dev-username' batch9-filter-pipelines/*.conf
+```
+
+Expected result: no matches.
+
+## **5. Validate complete filter synchronisation**
+
+```
+for pipeline in beats-filebeat beats-squid-logs sqs-input; do
+    echo "===== $pipeline ====="
+
+    diff -u \
+    <(sed -n '/^filter[[:space:]]*{/,/^output[[:space:]]*{/p' "sync-results/prod-current/$pipeline.conf") \
+    <(sed -n '/^filter[[:space:]]*{/,/^output[[:space:]]*{/p' "batch9-filter-pipelines/$pipeline.conf")
+done
+```
+
+Expected result: no differences. This confirms that we have followed Chris's approach without manually changing the production filter logic.
+
+For `sqs-input` and `beats-filebeat`, also verify that the copied filters populate the fields required by the existing DEV output routing conditions.
+
+## **6. Prepare the Batch 9 request generator**
+
+We can reuse the Batch 6 generator.
+
+```
+cp generate_batch6_requests.pl generate_batch9_requests.pl
+```
+
+```
+perl -0777 -pi -e '
+s/manual-filter-pipelines/batch9-filter-pipelines/g;
+s/devtools-recovery-batch6/devtools-recovery-batch9/g;
+s/my \@pipelines = qw\(.*?\);/my \@pipelines = qw(beats-filebeat beats-squid-logs sqs-input);/s;
+' generate_batch9_requests.pl
+```
+
+Check the variables:
+
+```
+grep -nE 'my \$(source|conf_dir|out_dir)|my @pipelines' generate_batch9_requests.pl
+```
+
+Before executing the generator, update `$source` to your latest validated post-Batch 8B DEV JSON export and confirm that these three live DEV pipeline configurations still match the original DEV baseline. This prevents overwriting any subsequent changes.
+
+Then execute:
+
+```
+echo "$DEV_USER"
+
+perl -c generate_batch9_requests.pl
+
+perl generate_batch9_requests.pl
+
+ls -lrt devtools-recovery-batch9/
+```
+
+Expected output:
+
+```
+GENERATED: devtools-recovery-batch9/beats-filebeat.txt
+GENERATED: devtools-recovery-batch9/beats-squid-logs.txt
+GENERATED: devtools-recovery-batch9/sqs-input.txt
+
+Total requests generated: 3
+Review required before deployment.
+```
+
+## **7. Overall progress**
+
+Existing pipelines requiring filter synchronisation
+
+# **24 / 27**
+
+**89%**
+
+Existing pipelines updated
+
+24
+
+New pipelines created
+
+5
+
+Running pipelines
+
+63
+
+Batch 9 filter updates
+
+3 pending
+
+Missing EKS and GuardDuty pipelines
+
+2 on hold
+
+Missing S3 output pipeline
+
+1 on hold
+
+**Complete Steps 2–5 first.** If the comparisons pass, generate the Batch 9 requests using Step 6.
+
+Deploy these pipelines individually in Non-LMA, with `sqs-input` last after validating its routing fields. Keep Com-LMA Dev Tools closed.
+
+Once Batch 9 is validated, we will have addressed all 27 original filter differences, subject to the intentional DEV-specific exceptions. The remaining work will be the missing pipeline dependencies, upstream routing, final functional validation, snapshot creation and startup object library update.
