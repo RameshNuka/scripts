@@ -1,0 +1,54 @@
+**Yes, keep&#x20;**`[Stage] == "dev"`**&#x20;only**, as this pipeline is being deployed in Non-LMA DEV.
+
+Your comparison has correctly identified an environment-specific condition inside the filter block. Although Chris suggested copying the complete Com-LMA filter, we must retain environment-specific logic within filters as well as inputs and outputs.
+
+## **1. Changes required**
+
+| Configuration                     | Action                           |
+| --------------------------------- | -------------------------------- |
+| `[Stage] == "prd"`                | Change back to `dev`             |
+| `[client][geo][country_iso_code]` | Retain corrected field reference |
+| Remaining Com-LMA filter logic    | Retain                           |
+| Non-LMA input block               | Retain                           |
+| Non-LMA output block              | Retain                           |
+| Blank line differences            | Ignore                           |
+
+## **2. Correct the Stage condition**
+
+Execute on your **Mac terminal**:
+
+```
+perl -pi -e 's/\[Stage\] == "prd"/[Stage] == "dev"/g' batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+## **3. Validate the changes**
+
+```
+grep -nE 'Stage|country_iso_code' \
+batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+Confirm that the Stage condition is `dev` and the missing square bracket is corrected.
+
+Run the comparison again, ignoring blank line differences:
+
+```
+diff -u -B \
+sync-results/dev-current/sqs-aws-waf.conf \
+batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+Ideally, the only substantive difference should now be:
+
+```
+- rename => [ "country", "[client][geo]country_iso_code]" ]
++ rename => [ "country", "[client][geo][country_iso_code]" ]
+```
+
+## **4. Proceed with Batch 7**
+
+Once the comparison is confirmed:
+
+- Generate the Batch 7 Dev Tools request.
+- Verify the generated request contains the corrected filter and `dev` Stage condition.
+- Deploy `sqs-aws-waf` in Non-LMA.
