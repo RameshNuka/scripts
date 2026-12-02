@@ -1,0 +1,175 @@
+**Batch 10A configuration validation and snapshot creation are successfully completed.** Both screenshots confirm the expected results.
+
+## **1. Batch 10A validation**
+
+| Validation                         | Status            |
+| ---------------------------------- | ----------------- |
+| EKS control-plane pipeline         | MATCHED           |
+| GuardDuty pipeline                 | MATCHED           |
+| Com-LMA pipeline count             | 61                |
+| Non-LMA pipeline count             | 65                |
+| DEV-only pipelines retained        | 5                 |
+| Missing pipeline                   | `beats-s3-output` |
+| Snapshot state                     | SUCCESS           |
+| Successful snapshot shards         | 1                 |
+| Failed snapshot shards             | 0                 |
+| `.logstash` system index backed up | Yes               |
+
+**Snapshot details:**
+
+```
+Repository:
+s3_repo_logstash_pipelines
+
+Snapshot:
+non-lma-lma-3785-post-batch10a-2026-12-02
+```
+
+Com-LMA pipeline presence in Non-LMA
+
+# **98.4%**
+
+**60 / 61 pipelines**
+
+Existing updated
+
+# **27**
+
+New pipelines
+
+# **7**
+
+DEV-only retained
+
+# **5**
+
+Pipeline presence is confirmed; full functional synchronisation is still pending.
+
+## **2. Next step – Batch 10B routing review**
+
+Following Chris's recommendation, we will not modify the synchronised filter blocks again. We only need to review the routing configurations in `beats-filebeat` and `sqs-input`.
+
+We have created seven new pipelines, so we should check whether all the required upstream routes are available, not just EKS and GuardDuty.
+
+| New pipeline                     | Upstream routing to review             |
+| -------------------------------- | -------------------------------------- |
+| `beats-cds-logs`                 | `beats-filebeat`                       |
+| `beats-power-bi`                 | `beats-filebeat`                       |
+| `sqs-aws-fsx`                    | `sqs-input`                            |
+| `sqs-aws-glue-logs`              | `sqs-input`                            |
+| `sqs-aws-eks-control-plane-logs` | `sqs-input`                            |
+| `sqs-aws-guardduty-logs`         | `sqs-input`                            |
+| `sqs-common-integration-output`  | Downstream dependency already deployed |
+
+## **3. Extract the latest deployed DEV configurations**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p batch10b-current-dev
+mkdir -p batch10b-routing-pipelines
+mkdir -p devtools-recovery-batch10b
+```
+
+Extract the two pipelines from the latest validated JSON:
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+for my $id (qw(beats-filebeat sqs-input)) {
+
+    die "Missing pipeline: $id\n"
+        unless defined $d->{$id}{pipeline};
+
+    open my $fh, ">:encoding(UTF-8)",
+        "batch10b-current-dev/$id.conf"
+        or die $!;
+
+    print $fh $d->{$id}{pipeline};
+    close $fh;
+
+    print "EXTRACTED: $id\n";
+}
+' non-lma-dev-post-recovery-batch10a-fixed.json
+```
+
+## **4. Compare PROD and DEV routing**
+
+Run:
+
+```
+for pipeline in beats-filebeat sqs-input; do
+    echo "===== $pipeline ====="
+
+    echo "PROD ROUTES:"
+    grep -n 'send_to' \
+    "sync-results/prod-current/$pipeline.conf"
+
+    echo "DEV ROUTES:"
+    grep -n 'send_to' \
+    "batch10b-current-dev/$pipeline.conf"
+
+    echo ""
+done
+```
+
+Specifically check the six newly created processing pipelines:
+
+```
+grep -nE \
+'beats-cds-logs|beats-power-bi|sqs-aws-fsx|sqs-aws-glue-logs|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs' \
+sync-results/prod-current/beats-filebeat.conf \
+sync-results/prod-current/sqs-input.conf \
+batch10b-current-dev/*.conf
+```
+
+## **5. Open the configurations in VS Code**
+
+```
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+"$VSCODE" --diff \
+batch10b-current-dev/beats-filebeat.conf \
+sync-results/prod-current/beats-filebeat.conf
+```
+
+For SQS input:
+
+```
+"$VSCODE" --diff \
+batch10b-current-dev/sqs-input.conf \
+sync-results/prod-current/sqs-input.conf
+```
+
+We need to identify the missing routing conditions while retaining the following:
+
+- Existing Non-LMA input and output configurations.
+- DEV-specific routing conditions.
+- Previously synchronised filter blocks.
+- Existing DEV-only pipeline routes.
+- No references to `beats-s3-output`.
+
+## **6. Remaining activities for LMA-3785**
+
+| Activity                              | Status                |
+| ------------------------------------- | --------------------- |
+| Batch 1–9                             | Completed             |
+| Batch 10A deployment                  | Completed             |
+| Batch 10A configuration validation    | Passed                |
+| Batch 10A recovery snapshot           | Completed             |
+| Batch 10B routing review              | Next                  |
+| Kubernetes and AWS integration assets | Permission dependency |
+| `beats-s3-output`                     | On hold               |
+| Final pipeline comparison             | Pending               |
+| Final runtime validation              | Pending               |
+| Final S3 snapshot                     | Pending               |
+| Startup object library update         | Pending               |
+
+**Execute Steps 3 and 4 now and share the output.** We can then identify the exact routing blocks that need to be copied from Com-LMA.
+
+Keep EKS and GuardDuty routing disabled until ingestion compatibility is validated or Chris approves deferring that validation, because the integration-specific assets are unavailable in Non-LMA.
+
+No filter changes, environment rebuild or Logstash restart are required at this stage.
