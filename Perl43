@@ -1,0 +1,258 @@
+All seven new pipeline configuration files have been successfully extracted. Based on your screenshots, `sqs-common-integration-output.conf`**&#x20;is the only pipeline where the production Elasticsearch hostnames were detected by your checks.**
+
+We can prepare Batch 8A by replacing the Com-LMA Elasticsearch endpoints with the existing Non-LMA endpoint variable.
+
+## **1. Changes required for Batch 8A**
+
+I compared `sqs-common-integration-output.conf` with your existing Non-LMA `beats-filebeat-output.conf`.
+
+| Parameter                 | Required action   |
+| ------------------------- | ----------------- |
+| Elasticsearch hosts       | Change to Non-LMA |
+| `${ls_user_internal}`     | Retain            |
+| `${ls_pass}`              | Retain            |
+| `ssl_enabled => true`     | Retain            |
+| SSL CA certificate path   | Retain            |
+| SSL verification mode     | Retain `full`     |
+| `ecs_compatibility => v8` | Retain            |
+| `data_stream => true`     | Retain            |
+| Pipeline input address    | Retain            |
+| Pipeline input tags       | Retain            |
+| Empty filter block        | Retain            |
+
+**Do not copy the Filebeat output block**, because it writes to conventional Filebeat indices, whereas the new common integration output pipeline is configured to use Elasticsearch data streams.
+
+## **2. Update the Elasticsearch hosts**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+Take a local backup:
+
+```
+cp -p new-dev-pipelines/sqs-common-integration-output.conf new-dev-pipelines/sqs-common-integration-output.conf.bak
+```
+
+Replace only the Elasticsearch hosts configuration:
+
+```
+perl -pi -e 's/hosts\s*=>\s*\[[^\]]*\]/hosts => ["\${CLUSTER_ABV}.elastic.lm.non.sss.int:9200"]/' new-dev-pipelines/sqs-common-integration-output.conf
+```
+
+## **3. Expected final configuration**
+
+Your `new-dev-pipelines/sqs-common-integration-output.conf` should now contain:
+
+```
+input {
+    pipeline {
+        address => "sqs-common-integration-output"
+        tags => ["common-integration-output"]
+    }
+}
+
+filter {
+}
+
+output {
+    elasticsearch {
+        hosts => ["${CLUSTER_ABV}.elastic.lm.non.sss.int:9200"]
+        user => "${ls_user_internal}"
+        password => "${ls_pass}"
+        ssl_enabled => true
+        ssl_certificate_authorities => "/etc/logstash/certs/ca.crt"
+        ssl_verification_mode => "full"
+        ecs_compatibility => v8
+        data_stream => true
+    }
+}
+```
+
+The hostname, credentials and certificate references match your existing Non-LMA output configuration.
+
+## **4. Validate the configuration**
+
+```
+diff -u \
+sync-results/prod-current/sqs-common-integration-output.conf \
+new-dev-pipelines/sqs-common-integration-output.conf
+```
+
+Only the Elasticsearch hosts line should be different.
+
+Check all seven pipelines again:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' new-dev-pipelines/*.conf
+```
+
+**Expected result:** No output.
+
+## **5. Check the data stream dependencies**
+
+The screenshots confirm the following pipeline routing:
+
+EKS also has a route to beats-filebeat-output.
+
+Identify the data stream datasets from the new pipelines:
+
+```
+grep -niE 'data_stream|namespace|dataset|Stage' \
+new-dev-pipelines/sqs-aws-eks-control-plane-logs.conf \
+new-dev-pipelines/sqs-aws-guardduty-logs.conf
+```
+
+Run these read-only APIs in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /_data_stream
+```
+
+```
+GET /_cat/templates?v&h=name,index_patterns
+```
+
+The relevant integration templates, ingest pipelines (where required) and Logstash write permissions should be checked before enabling incoming traffic. Data stream routing depends on the event's data stream fields.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **6. Generate the Batch 8A Dev Tools request**
+
+Since this is a new pipeline, we need to use the Com-LMA pipeline metadata and settings as our starting point rather than the existing Non-LMA JSON.
+
+Execute on your Mac:
+
+```
+echo "$DEV_USER"
+```
+
+Then create a separate Perl script:
+
+```
+cat > generate_batch8a_requests.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+
+my $source = "com-lma-prod-latest-fixed.json";
+my $conf_dir = "new-dev-pipelines";
+my $out_dir = "devtools-recovery-batch8a";
+my $id = "sqs-common-integration-output";
+
+my $username = $ENV{DEV_USER}
+    or die "DEV_USER is not configured\n";
+
+die "Replace placeholder username\n"
+    if $username eq "your-dev-username";
+
+sub read_file {
+    my ($file) = @_;
+    open my $fh, '<:raw', $file
+        or die "Cannot open $file: $!\n";
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return $content;
+}
+
+my $json = JSON::PP->new->utf8->pretty->canonical;
+
+my $data = $json->decode(read_file($source));
+
+die "Pipeline missing in PROD export\n"
+    unless ref($data->{$id}) eq 'HASH';
+
+my %body = %{ $data->{$id} };
+
+my $config = read_file("$conf_dir/$id.conf");
+
+utf8::decode($config)
+    or die "Invalid UTF-8 configuration\n";
+
+die "Unexpected production reference\n"
+    if $config =~ /elastic\.lm\.com\.|beats-s3-output|your-dev-username/i;
+
+die "Non-LMA hostname missing\n"
+    unless $config =~ /\$\{CLUSTER_ABV\}\.elastic\.lm\.non\.sss\.int/;
+
+$body{pipeline} = $config;
+$body{username} = $username;
+$body{last_modified} =
+    strftime("%Y-%m-%dT%H:%M:%S", gmtime) . ".000Z";
+
+mkdir $out_dir unless -d $out_dir;
+
+my $file = "$out_dir/$id.txt";
+
+open my $out, '>:raw', $file
+    or die "Cannot create $file: $!\n";
+
+print $out "PUT /_logstash/pipeline/$id\n";
+print $out $json->encode(\%body);
+
+close $out;
+
+print "GENERATED: $file\n";
+print "Review required before deployment.\n";
+PERL
+```
+
+Validate and execute:
+
+```
+perl -c generate_batch8a_requests.pl
+
+perl generate_batch8a_requests.pl
+
+ls -lrt devtools-recovery-batch8a/
+```
+
+This generates the required centrally managed Logstash pipeline API request locally.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **7. Review the generated request**
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch8a/
+```
+
+Check the generated request for:
+
+- Correct Non-LMA Elasticsearch hostname.
+- Correct username metadata.
+- Appropriate `pipeline_settings`, including workers, batch size and queue configuration for DEV.
+- `data_stream => true`.
+- No Com-LMA Elasticsearch endpoints.
+
+The script retains the production pipeline settings initially; their suitability for Non-LMA still needs confirmation.
+
+## **8. Deployment sequence**
+
+| Activity                                  | Status      |
+| ----------------------------------------- | ----------- |
+| Recovery Batches 1–7 — 24 pipelines       | Completed   |
+| Seven new configurations extracted        | Completed   |
+| Batch 8A hostname correction              | In progress |
+| Batch 8A request generation               | Next        |
+| Batch 8B — six new pipelines              | Pending     |
+| Batch 9 — parent routing                  | Pending     |
+| S3 output dependencies                    | On hold     |
+| Squid pipeline                            | On hold     |
+| Final snapshot and startup object library | Pending     |
+
+**For now, complete through Step 7.** Ensure your post-Batch 7 checkpoint snapshot has succeeded, and share the generated Batch 8A request settings and data stream dependency check results before deployment.
+
+Once Batch 8A is deployed successfully, the centrally managed Non-LMA pipeline count should increase from **58 to 59**.
