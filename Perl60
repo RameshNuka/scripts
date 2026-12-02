@@ -1,0 +1,148 @@
+**Batch 10A request generation and local validation have passed.** You can proceed with deployment after reviewing the pipeline settings.
+
+| Validation                              | Result |
+| --------------------------------------- | ------ |
+| Perl script syntax                      | Passed |
+| Requests generated                      | 2      |
+| EKS configuration matches Com-LMA       | Passed |
+| GuardDuty configuration matches Com-LMA | Passed |
+| Production hostname reference check     | Passed |
+| Unwanted S3 output reference check      | Passed |
+| Filter modifications                    | None   |
+
+Both configurations retain the original production filter blocks, following Chris's instructions.
+
+## **2. Review pipeline settings**
+
+Run on your Mac terminal:
+
+```
+for file in devtools-recovery-batch10a/*.txt; do
+    echo "===== $file ====="
+    perl -MJSON::PP -0777 -ne '
+    s/\A[^\n]*\n//;
+    my $d = decode_json($_);
+    print JSON::PP->new->pretty->encode(
+        $d->{pipeline_settings}
+    );
+    ' "$file"
+done
+```
+
+Check that the workers, batch size and queue capacity are appropriate for Non-LMA. The existing common integration output uses four workers, a batch size of 1000 and a 1 GB persistent queue.
+
+## **3. Deploy both pipelines**
+
+Open the generated requests:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch10a/
+```
+
+**Close the Com-LMA Kibana tab before proceeding.**
+
+In Non-LMA Kibana Dev Tools, execute:
+
+```
+GET /
+```
+
+Confirm the cluster name and UUID belong to your DEV environment.
+
+Check that the pipelines are not already present:
+
+```
+GET /_logstash/pipeline/sqs-aws-eks-control-plane-logs
+
+GET /_logstash/pipeline/sqs-aws-guardduty-logs
+```
+
+Copy and execute the generated requests individually:
+
+| Order | Request file                         |
+| ----- | ------------------------------------ |
+| 1     | `sqs-aws-eks-control-plane-logs.txt` |
+| 2     | `sqs-aws-guardduty-logs.txt`         |
+
+These PUT requests create centrally managed Logstash pipelines.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API docs (v8)+1
+
+
+
+## **4. Validate on the Logstash EC2 server**
+
+```
+LS_IP="172.25.183.56"
+```
+
+Run:
+
+```
+for pipeline in sqs-aws-eks-control-plane-logs sqs-aws-guardduty-logs; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS \
+    "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 7 '"reloads"'
+done
+```
+
+Check the pipeline startup logs:
+
+```
+grep -E 'Pipeline started|Pipelines running' \
+/var/log/logstash/logstash-plain.log | tail -10
+```
+
+Expected:
+
+```
+[sqs-aws-eks-control-plane-logs] Pipeline started
+
+[sqs-aws-guardduty-logs] Pipeline started
+
+Pipelines running {:count=>65, ...,
+:non_running_pipelines=>[]}
+```
+
+Check overall Logstash health:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected status: `green`, with zero reload failures.
+
+## **5. Expected status after Batch 10A**
+
+Current pipelines
+
+# **63**
+
+After Batch 10A
+
+# **65**
+
+Missing pipelines
+
+# **1**
+
+Expected Com-LMA pipeline coverage
+
+# **60 / 61**
+
+**98.4%**
+
+| Remaining activity                    | Status                |
+| ------------------------------------- | --------------------- |
+| Batch 10A deployment                  | Ready                 |
+| Batch 10B – `sqs-input` routing       | Pending               |
+| `beats-s3-output`                     | On hold               |
+| Kubernetes and AWS integration assets | Permission dependency |
+| Final comparison                      | Pending               |
+| Final snapshot                        | Pending               |
+| Startup object library update         | Pending               |
+
+**For now, deploy only these two pipelines and share the Logstash validation output.** Do not enable the new `sqs-input` routing until ingestion compatibility has been validated. No filter changes or manual Logstash restart are required.
