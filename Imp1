@@ -1,0 +1,194 @@
+**You have accidentally updated the production Com-LMA&#x20;**`sqs-common-integration-output`**&#x20;pipeline with the Non-LMA DEV configuration. We need to restore the original production configuration immediately.**
+
+Fortunately, you have already exported the Com-LMA pipeline configurations locally on 1 December.
+
+Do not restart Logstash, delete the pipeline or restore the entire `.logstash` snapshot. We only need to restore this individual pipeline.
+
+## **1. Potential production impact**
+
+Based on the configuration we prepared, the following setting was changed:
+
+| Setting                | Original PROD                   | Accidentally deployed    |
+| ---------------------- | ------------------------------- | ------------------------ |
+| Elasticsearch hosts    | Six Com-LMA hot nodes           | Non-LMA dynamic hostname |
+| Data stream            | `true`                          | `true`                   |
+| ECS compatibility      | `v8`                            | `v8`                     |
+| TLS verification       | Full                            | Full                     |
+| Pipeline input address | `sqs-common-integration-output` | Same                     |
+
+The main risk is that production events could be routed to Non-LMA, or ingestion could fail because of connectivity or authentication issues.
+
+The affected downstream output serves Kubernetes audit logs and AWS GuardDuty logs, and potentially other pipelines.
+
+## **2. Inform Chris immediately**
+
+Hi Chris, I accidentally applied the Non-LMA configuration for `sqs-common-integration-output` in Com-LMA. I have the original production configuration from yesterday's export and am preparing to revert this individual pipeline through the production incident/change process. I'll validate the pipeline reload and check for any ingestion impact.
+
+## **3. Recover the original production pipeline**
+
+Run the following on your **local Mac terminal**, not on the EC2 server.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+Confirm the original production export exists:
+
+```
+ls -lh com-lma-prod-latest-fixed.json
+```
+
+Extract and inspect the original pipeline configuration:
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+my $p = $d->{"sqs-common-integration-output"}
+    or die "Pipeline not found\n";
+print $p->{pipeline}, "\n";
+' com-lma-prod-latest-fixed.json
+```
+
+You should see the original six production Elasticsearch hosts, from `eshot01` through `eshot06`, pointing to `elastic.lm.com.sss.int:9200`.
+
+Confirm with Chris that this export represents the last known-good version and that no subsequent production changes need preserving.
+
+## **4. Generate the production rollback request**
+
+First, check your authorised production username in **Com-LMA Kibana Dev Tools**:
+
+```
+GET /_security/_authenticate
+```
+
+Then, on your Mac terminal, set your authorised username:
+
+```
+export ROLLBACK_USER="your-authorised-username"
+```
+
+Run:
+
+```
+perl -MJSON::PP -MPOSIX=strftime -0777 -ne '
+my $d = decode_json($_);
+my $id = "sqs-common-integration-output";
+my $p = $d->{$id}
+    or die "Original pipeline not found\n";
+
+die "Production hostname missing\n"
+    unless $p->{pipeline} =~ /elastic\.lm\.com\.sss\.int/;
+
+die "Unexpected Non-LMA reference\n"
+    if $p->{pipeline} =~ /elastic\.lm\.non\.sss\.int/;
+
+my $user = $ENV{ROLLBACK_USER};
+die "Set authorised username first\n"
+    unless $user && $user ne "your-authorised-username";
+
+$p->{username} = $user;
+$p->{last_modified} =
+    strftime("%Y-%m-%dT%H:%M:%S", gmtime) . ".000Z";
+
+print "PUT /_logstash/pipeline/$id\n";
+print JSON::PP->new->pretty->canonical->encode($p);
+' com-lma-prod-latest-fixed.json \
+> rollback-com-lma-sqs-common-integration-output.txt
+```
+
+Open the generated rollback request:
+
+```
+open -a "Visual Studio Code" \
+rollback-com-lma-sqs-common-integration-output.txt
+```
+
+This uses the original production configuration and pipeline settings rather than manually reconstructing them. Elasticsearch supports updating an individual centrally managed Logstash pipeline using this API.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **5. Restore in Com-LMA PROD**
+
+Confirm you are connected to the correct cluster:
+
+```
+GET /
+```
+
+Capture the accidentally updated configuration for incident evidence, provided this does not delay recovery:
+
+```
+GET /_logstash/pipeline/sqs-common-integration-output
+```
+
+Following the authorised emergency production change process, execute the generated rollback request in **Com-LMA Dev Tools**.
+
+Expected response:
+
+```
+{
+  "acknowledged": true
+}
+```
+
+## **6. Validate production after rollback**
+
+Run:
+
+```
+GET /_logstash/pipeline/sqs-common-integration-output
+```
+
+Confirm the following:
+
+- All six original production hosts are restored.
+- No Non-LMA hostname is present.
+- Original pipeline settings are retained.
+- `data_stream => true` is retained.
+- TLS and credential variables are unchanged.
+
+Ask the production support team to validate the pipeline reload on all applicable Com-LMA Logstash instances using:
+
+```
+curl -fsS "http://${LS_IP}:9600/_node/stats/pipelines/sqs-common-integration-output?pretty"
+```
+
+Use the actual production Logstash API address and approved access method, not your personal DEV IP.
+
+The monitoring API provides pipeline reload and event processing statistics.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+Also check whether production events stopped arriving in Com-LMA or were inadvertently indexed in Non-LMA during the affected period. If cross-environment data ingestion occurred, escalate it under the applicable data security incident process.
+
+## **7. Immediate action checklist**
+
+**Production recovery**
+
+0 of 7 completed
+
+Inform Chris and production support
+
+Confirm last known-good production configuration
+
+Generate production rollback request
+
+Restore original production pipeline through authorised process
+
+Verify production pipeline reload on all applicable nodes
+
+Validate ingestion and investigate cross-environment data routing
+
+Record incident timeline and recovery evidence
+
+**Do not proceed with Batch 8B or any further Non-LMA deployments until this production rollback has been completed and validated.**
+
+We have the original configuration available from your export, so recovery should be straightforward if it is still the last known-good version. However, actual production ingestion impact is not yet confirmed.
