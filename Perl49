@@ -1,0 +1,149 @@
+**Batch 8B has been successfully deployed in Non-LMA DEV.** Your screenshot confirms that all four new pipelines have started successfully and the total running pipeline count has increased to 63.
+
+Running pipelines
+
+# **63**
+
+Previously 59
+
+Non-running pipelines
+
+# **0**
+
+Batch 8B deployment
+
+# **4/4**
+
+Recent ERROR/FATAL entries
+
+# **0**
+
+Since 15:23 UTC
+
+| Pipeline            | Deployment status |
+| ------------------- | ----------------- |
+| `beats-cds-logs`    | Running           |
+| `beats-power-bi`    | Running           |
+| `sqs-aws-fsx`       | Running           |
+| `sqs-aws-glue-logs` | Running           |
+
+No Logstash restart is required. Pipeline startup validation is complete, but functional data ingestion validation remains pending.
+
+## **1. Overall LMA-3785 progress**
+
+| Activity                             | Pipelines | Status    |
+| ------------------------------------ | --------- | --------- |
+| Batch 1–5                            | 21        | Completed |
+| Batch 6 – Manual filter updates      | 2         | Completed |
+| Batch 7 – WAF correction             | 1         | Completed |
+| Batch 8A – Common integration output | 1         | Completed |
+| Batch 8B – New pipelines             | 4         | Completed |
+| Batch 8C – EKS and GuardDuty         | 2         | On hold   |
+| Batch 9 – Upstream routing           | 2         | Pending   |
+| Final snapshot                       | —         | Pending   |
+| Startup object library update        | —         | Pending   |
+
+**Total pipelines updated or newly created: 29.**
+
+## **2. Take a post-Batch 8B backup**
+
+Before making any further changes, execute the following in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /
+```
+
+Confirm the cluster identity, then export:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response locally as:
+
+```
+non-lma-dev-post-recovery-batch8b.json
+```
+
+Place it under:
+
+```
+~/lma-pipeline-comparison/refresh-2026-12-01/
+```
+
+I also recommend taking an approved intermediate snapshot of the current Logstash pipeline configurations before modifying the upstream routing.
+
+## **3. Next step – Batch 9 routing review**
+
+Since the four new pipelines are running, we need to review the upstream pipelines that will route events to them.
+
+Deployed
+
+Upstream routing to review
+
+Proposed routing flow, subject to confirmation against the production configuration.
+
+Run the following on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+### **Step 3.1 – Check production routing**
+
+```
+for pipeline in beats-filebeat sqs-input; do
+    echo "===== PROD: $pipeline ====="
+    grep -nE 'send_to|beats-cds-logs|beats-power-bi|sqs-aws-fsx|sqs-aws-glue-logs|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|beats-s3-output' "sync-results/prod-current/$pipeline.conf"
+done
+```
+
+### **Step 3.2 – Check existing DEV routing**
+
+```
+for pipeline in beats-filebeat sqs-input; do
+    echo "===== DEV: $pipeline ====="
+    grep -nE 'send_to|beats-cds-logs|beats-power-bi|sqs-aws-fsx|sqs-aws-glue-logs|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|beats-s3-output' "sync-results/dev-current/$pipeline.conf"
+done
+```
+
+### **Step 3.3 – Compare the complete configurations**
+
+```
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+```
+
+```
+"$VSCODE" --diff \
+sync-results/dev-current/beats-filebeat.conf \
+sync-results/prod-current/beats-filebeat.conf
+```
+
+```
+"$VSCODE" --diff \
+sync-results/dev-current/sqs-input.conf \
+sync-results/prod-current/sqs-input.conf
+```
+
+These local files represent the earlier comparison baseline. Cross-check them against your current DEV export before preparing deployment requests.
+
+## **4. Important restrictions for Batch 9**
+
+Do not copy the entire production input and output configurations directly into Non-LMA.
+
+| Routing destination              | Action            |
+| -------------------------------- | ----------------- |
+| `beats-cds-logs`                 | Review and enable |
+| `beats-power-bi`                 | Review and enable |
+| `sqs-aws-fsx`                    | Review and enable |
+| `sqs-aws-glue-logs`              | Review and enable |
+| `sqs-aws-eks-control-plane-logs` | Keep on hold      |
+| `sqs-aws-guardduty-logs`         | Keep on hold      |
+| `beats-s3-output`                | Keep on hold      |
+| Existing Non-LMA routing         | Preserve          |
+
+Enabling routing to a pipeline that does not exist could cause pipeline blocking and ingestion disruption.
+
+**For now, execute Steps 3.1 and 3.2 and share the screenshots.** Based on those results, we can prepare the Batch 9 configurations without introducing the unresolved production dependencies into Non-LMA.
+
+Keep the Com-LMA Dev Tools tab closed during deployment.
