@@ -1,0 +1,269 @@
+Worked for 23s
+
+Your screenshot confirms that both Recovery Batch 6 pipeline configurations have been updated, and the preliminary environment-specific checks have passed.
+
+### 1\. Batch 6 validation results
+
+| Validation                              | Result          |
+| --------------------------------------- | --------------- |
+| beats-elastic-agent filter blocks       | 4 — as expected |
+| beats-elastic-agent output blocks       | 2               |
+| sqs-aws-rds-metrics filter blocks       | 2 — as agreed   |
+| sqs-aws-rds-metrics output blocks       | 1               |
+| Production Elasticsearch hostname check | No matches      |
+| beats-s3-output dependency check        | No matches      |
+| Placeholder username check              | No matches      |
+| Environment-specific filtered diff      | No matches      |
+
+You have retained the additional RDS metrics filter block as intended.
+
+Next step: Generate the two Batch 6 Dev Tools PUT requests, preserving the existing Non-LMA pipeline settings from your post-recovery Batch 5 JSON export.
+
+### 2\. Generate Batch 6 deployment requests
+
+Execute the following on your Mac terminal.
+
+```bash
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+echo "$DEV_USER"
+
+ls -lh non-lma-dev-post-recovery-batch5.json
+```
+
+Ensure `DEV_USER` contains your authorised Non-LMA username, not the placeholder.
+
+### Step 2.1 — Create the Perl script
+
+Copy and paste the entire block:
+
+```bash
+cat > generate_batch6_requests.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+use File::Path qw(make_path);
+
+my $source = "non-lma-dev-post-recovery-batch5.json";
+my $conf_dir = "manual-filter-pipelines";
+my $out_dir = "devtools-recovery-batch6";
+
+my $username = $ENV{DEV_USER}
+    or die "DEV_USER is not set\n";
+
+die "Replace placeholder username\n"
+    if $username eq "your-dev-username";
+
+my @pipelines = qw(
+    beats-elastic-agent
+    sqs-aws-rds-metrics
+);
+
+sub read_file {
+    my ($file) = @_;
+    open my $fh, '<:raw', $file
+        or die "Cannot read $file: $!\n";
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return $content;
+}
+
+my $data = eval {
+    decode_json(read_file($source))
+};
+
+die "Invalid JSON export: $@\n" if $@;
+die "Invalid pipeline export\n"
+    unless ref($data) eq 'HASH';
+
+my $json = JSON::PP->new->utf8->pretty->canonical;
+
+make_path($out_dir);
+
+foreach my $id (@pipelines) {
+
+    die "Pipeline missing from export: $id\n"
+        unless ref($data->{$id}) eq 'HASH';
+
+    my %body;
+
+    for my $key (qw(
+        description
+        pipeline_metadata
+        pipeline_settings
+    )) {
+        die "Missing $key for $id\n"
+            unless exists $data->{$id}{$key};
+
+        $body{$key} = $data->{$id}{$key};
+    }
+
+    my $config = read_file("$conf_dir/$id.conf");
+    utf8::decode($config)
+        or die "Invalid UTF-8 config: $id\n";
+
+    die "Unexpected reference in $id\n"
+        if $config =~ /elastic\.lm\.com\.|beats-s3-output|your-dev-username/i;
+
+    $body{pipeline} = $config;
+    $body{username} = $username;
+
+    $body{last_modified} =
+        strftime("%Y-%m-%dT%H:%M:%S", gmtime)
+        . ".000Z";
+
+    my $file = "$out_dir/$id.txt";
+
+    open my $out, '>:raw', $file
+        or die "Cannot create $file: $!\n";
+
+    print $out "PUT /_logstash/pipeline/$id\n";
+    print $out $json->encode(\%body);
+
+    close $out;
+
+    print "GENERATED: $file\n";
+}
+
+print "\nTotal requests generated: ",
+      scalar(@pipelines), "\n";
+
+print "Review required before deployment.\n";
+PERL
+```
+
+This script uses your latest Non-LMA export to preserve the pipeline description, metadata, workers, batch settings and queue settings. The PUT API replaces the entire pipeline definition, so retaining those settings is important. Elasticsearch API documentation (v8) +1
+
+### Step 2.2 — Execute the script
+
+```bash
+perl -c generate_batch6_requests.pl
+
+perl generate_batch6_requests.pl
+```
+
+Expected:
+
+```text
+generate_batch6_requests.pl syntax OK
+
+GENERATED: devtools-recovery-batch6/beats-elastic-agent.txt
+GENERATED: devtools-recovery-batch6/sqs-aws-rds-metrics.txt
+
+Total requests generated: 2
+Review required before deployment.
+```
+
+If you receive an `Invalid JSON export` error due to Kibana's multiline strings, the new export needs the same JSON conversion you previously performed using `fix_latest_json.pl`. Do not deploy until that is resolved.
+
+### 3\. Validate generated files
+
+```bash
+ls -lrt devtools-recovery-batch6/
+```
+
+```bash
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' devtools-recovery-batch6/*.txt
+```
+
+Expected: No output from grep.
+
+Also review the complete configuration differences, not just the environment-specific keywords:
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+    diff -u "sync-results/dev-current/$pipeline.conf" "manual-filter-pipelines/$pipeline.conf"
+done
+```
+
+Confirm that the two Elastic Agent output blocks and the RDS metrics output block remain unchanged. Check that the retained second RDS filter does not duplicate the updated first filter.
+
+### 4\. Deploy Batch 6
+
+Before deployment, verify your checkpoint snapshot was successful and confirm the live pipeline definitions have not changed since your latest export.
+
+```json
+GET /_logstash/pipeline/beats-elastic-agent
+
+GET /_logstash/pipeline/sqs-aws-rds-metrics
+```
+
+Open the generated requests:
+
+```bash
+open -a "Visual Studio Code" devtools-recovery-batch6/
+```
+
+Execute each PUT request individually in Non-LMA Kibana Dev Tools only.
+
+Batch 6 deployment checklist
+
+0/2
+
+beats-elastic-agent
+
+sqs-aws-rds-metrics
+
+Expected API response for each successful PUT:
+
+```json
+{
+  "acknowledged": true
+}
+```
+
+### 5\. Validate on Logstash EC2
+
+Execute on the Non-LMA Logstash EC2 server.
+
+```bash
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected cumulative result, assuming no unrelated reloads or service restarts:
+
+```json
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 23
+}
+```
+
+Validate individual pipelines:
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Check for errors:
+
+```bash
+grep -iE '\[(ERROR|FATAL)[[:space:]]*\]' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+### 6\. Overall implementation status
+
+| Activity                          | Count | Status                 |
+| --------------------------------- | ----- | ---------------------- |
+| Recovery Batch 1–5                | 21    | Completed              |
+| Batch 6 — Manual filters          | 2     | Ready for final review |
+| AWS WAF correction                | 1     | Next                   |
+| Missing pipelines                 | 7     | Pending                |
+| Parent routing pipelines          | 2     | Pending                |
+| S3 output and dependent pipelines | 4     | On hold                |
+| Squid pipeline                    | 1     | On hold                |
+| Final snapshot                    | —     | Pending                |
+| Startup object library update     | —     | Pending                |
+
+After successful Batch 6 validation, we will have 23 updated and reload-validated pipelines. The next activity is the `sqs-aws-waf` filter synchronisation and field reference correction.
+
+No Logstash restart or EC2 rebuild is required. The screenshot confirms the preliminary checks, but the actual filter logic and functional ingestion still require validation.
