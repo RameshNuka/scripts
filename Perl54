@@ -1,0 +1,182 @@
+This is the **same JSON formatting issue we encountered during Batch 6**. Your exported JSON contains multiline pipeline configurations that `JSON::PP` cannot parse directly.
+
+The error is:
+
+```
+, or } expected while parsing object/hash,
+at character offset 143
+```
+
+There is no need to export the pipelines again. We can reuse your existing `fix_latest_json.pl` script without overwriting the previous exports.
+
+## **Step 1 – Convert the Batch 8B JSON**
+
+Execute on your Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+Create a separate conversion directory:
+
+```
+mkdir -p batch8b-json-fix
+
+cp fix_latest_json.pl batch8b-json-fix/
+
+cp com-lma-prod-latest.json batch8b-json-fix/
+
+cp non-lma-dev-post-recovery-batch8b.json \
+batch8b-json-fix/non-lma-dev-latest.json
+```
+
+Run the existing conversion script:
+
+```
+cd batch8b-json-fix
+
+perl fix_latest_json.pl
+```
+
+Expected output:
+
+```
+SOURCE: non-lma-dev-latest.json
+CREATED: non-lma-dev-latest-fixed.json
+Converted strings: 63
+Total pipelines: 63
+JSON validation: SUCCESS
+```
+
+Copy the corrected file back to your main working directory:
+
+```
+cp non-lma-dev-latest-fixed.json \
+../non-lma-dev-post-recovery-batch8b-fixed.json
+
+cd ..
+```
+
+## **Step 2 – Validate the corrected JSON**
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+die "Invalid export\n" unless ref($d) eq "HASH";
+print "Total pipelines: ", scalar(keys %$d), "\n";
+print "JSON validation: SUCCESS\n";
+
+for my $id (qw(beats-filebeat beats-squid-logs sqs-input)) {
+    die "Missing pipeline: $id\n"
+        unless ref($d->{$id}) eq "HASH"
+        && defined $d->{$id}{pipeline}
+        && !ref($d->{$id}{pipeline});
+
+    print "$id : AVAILABLE\n";
+}
+' non-lma-dev-post-recovery-batch8b-fixed.json
+```
+
+Expected output:
+
+```
+Total pipelines: 63
+JSON validation: SUCCESS
+beats-filebeat : AVAILABLE
+beats-squid-logs : AVAILABLE
+sqs-input : AVAILABLE
+```
+
+## **Step 3 – Validate against the original DEV configurations**
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+for my $id (qw(beats-filebeat beats-squid-logs sqs-input)) {
+    open my $fh, "<:encoding(UTF-8)", "sync-results/dev-current/$id.conf"
+        or die "Cannot open $id.conf: $!";
+
+    my $old = do { local $/; <$fh> };
+    close $fh;
+
+    my $live = $d->{$id}{pipeline};
+    die "Missing pipeline: $id\n" unless defined $live;
+
+    print "$id : ",
+        ($old eq $live ? "MATCHED" : "REVIEW_REQUIRED"),
+        "\n";
+}
+' non-lma-dev-post-recovery-batch8b-fixed.json
+```
+
+Expected:
+
+```
+beats-filebeat : MATCHED
+beats-squid-logs : MATCHED
+sqs-input : MATCHED
+```
+
+If any pipeline shows `REVIEW_REQUIRED`, stop and review the difference before proceeding.
+
+## **Step 4 – Update the Batch 9 generator**
+
+Currently, your generator is still pointing to the Batch 5 JSON. Change it to the corrected Batch 8B JSON.
+
+```
+perl -pi.bak -e 's/non-lma-dev-post-recovery-batch5-fixed\.json/non-lma-dev-post-recovery-batch8b-fixed.json/' generate_batch9_requests.pl
+```
+
+Verify:
+
+```
+grep -nE 'my \$(source|conf_dir|out_dir)|my @pipelines' generate_batch9_requests.pl
+```
+
+Expected:
+
+```
+my $source = "non-lma-dev-post-recovery-batch8b-fixed.json";
+my $conf_dir = "batch9-filter-pipelines";
+my $out_dir = "devtools-recovery-batch9";
+
+my @pipelines = qw(beats-filebeat beats-squid-logs sqs-input);
+```
+
+## **Step 5 – Generate Batch 9 requests**
+
+```
+echo "$DEV_USER"
+
+perl -c generate_batch9_requests.pl
+
+perl generate_batch9_requests.pl
+
+ls -lrt devtools-recovery-batch9/
+```
+
+Check for unwanted production references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|your-dev-username' devtools-recovery-batch9/*.txt
+```
+
+Expected: no matches.
+
+## **Current status**
+
+| Activity                               | Status      |
+| -------------------------------------- | ----------- |
+| Batch 1–8B deployment                  | Completed   |
+| Running Non-LMA pipelines              | 63          |
+| Batch 9 filter synchronisation locally | Completed   |
+| DEV input and output preservation      | Passed      |
+| Production filter comparison           | Passed      |
+| Batch 8B JSON correction               | In progress |
+| Batch 9 request generation             | Pending     |
+| Batch 9 deployment                     | Pending     |
+
+**Complete Steps 1–5 and share the output.** We will then validate the three generated requests and their routing dependencies before deploying them individually into Non-LMA.
+
+All the above steps are local to your Mac and will not modify either Com-LMA or Non-LMA.
