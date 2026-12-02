@@ -1,0 +1,239 @@
+The screenshots confirm the exact routing conditions in Com-LMA and where they need to be added in Non-LMA. Both Batch 10B working files have also been created successfully.
+
+We can now proceed with **Batch 10B routing changes without modifying any existing filter blocks, input configurations or environment-specific settings.**
+
+## **1. Routing changes required**
+
+| Pipeline destination             | Routing condition       | Action           |
+| -------------------------------- | ----------------------- | ---------------- |
+| `beats-cds-logs`                 | `cds-logs` in tags      | Add              |
+| `beats-power-bi`                 | `power-bi` in tags      | Already present  |
+| `sqs-aws-glue-logs`              | `aws-glue`              | Add              |
+| `sqs-aws-fsx`                    | `aws-fsx`               | Add              |
+| `sqs-aws-eks-control-plane-logs` | `aws-eks-control-plane` | Defer activation |
+| `sqs-aws-guardduty-logs`         | `aws-guardduty-logs`    | Defer activation |
+
+For now, I recommend enabling CDS, Glue and FSx routing. EKS and GuardDuty pipelines are already deployed, but their integration-specific Elasticsearch assets are unavailable in Non-LMA.
+
+## **2. Update beats-filebeat.conf**
+
+Run on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+open -a "Visual Studio Code" batch10b-routing-pipelines/
+```
+
+Open:
+
+```
+batch10b-routing-pipelines/beats-filebeat.conf
+```
+
+Find the existing Power BI routing block around line 88:
+
+```
+else if "power-bi" in [tags] {
+    pipeline { send_to => "beats-power-bi" }
+}
+```
+
+Add the CDS routing immediately before it, so it becomes:
+
+```
+else if "cds-logs" in [tags] {
+    pipeline { send_to => "beats-cds-logs" }
+}
+
+else if "power-bi" in [tags] {
+    pipeline { send_to => "beats-power-bi" }
+}
+```
+
+Save the file. Do not change any other routing conditions.
+
+## **3. Update sqs-input.conf**
+
+Open:
+
+```
+batch10b-routing-pipelines/sqs-input.conf
+```
+
+Find the existing routing near the end of the configuration, starting with `boomi-low-latency` and ending with the fallback output.
+
+Update that section to the following:
+
+```
+else if [service.name] == "boomi-low-latency" {
+    pipeline { send_to => "sqs-boomi-low-latency" }
+}
+else if [service.name] == "aws-glue" {
+    pipeline { send_to => "sqs-aws-glue-logs" }
+}
+else if [service.name] == "aws-step-functions" {
+    pipeline { send_to => "sqs-aws-step-functions" }
+}
+else if [service.name] == "aws-redshift" {
+    pipeline { send_to => "sqs-aws-redshift-logs" }
+}
+else if [service.name] == "aws-fsx" {
+    pipeline { send_to => "sqs-aws-fsx" }
+}
+else {
+    pipeline { send_to => "beats-filebeat-fallback" }
+}
+```
+
+Retain the final closing brace of the `output` block.
+
+**Important:** Keep `[service.name]` exactly as it appears in Com-LMA. Do not change it to `[service][name]`.
+
+## **4. Validate the routing changes**
+
+Run the following on your Mac terminal:
+
+```
+for pipeline in beats-filebeat sqs-input; do
+    echo "===== $pipeline ====="
+
+    diff -u \
+    "batch10b-current-dev/$pipeline.conf" \
+    "batch10b-routing-pipelines/$pipeline.conf"
+done
+```
+
+Expected differences: only these three additional routing blocks.
+
+- `beats-cds-logs`
+- `sqs-aws-glue-logs`
+- `sqs-aws-fsx`
+
+Check for unwanted production references:
+
+```
+grep -niE \
+'elastic\.lm\.com\.|beats-s3-output|your-dev-username' \
+batch10b-routing-pipelines/*.conf
+```
+
+Expected: **No output.**
+
+## **5. Generate Batch 10B Dev Tools requests**
+
+Reuse the existing Batch 9 request generation script.
+
+```
+cp generate_batch9_requests.pl \
+generate_batch10b_requests.pl
+```
+
+Update the source JSON, configuration directory, output directory and pipeline names:
+
+```
+perl -0777 -pi -e '
+s/non-lma-dev-post-recovery-batch8b-fixed\.json/non-lma-dev-post-recovery-batch10a-fixed.json/g;
+s/batch9-filter-pipelines/batch10b-routing-pipelines/g;
+s/devtools-recovery-batch9/devtools-recovery-batch10b/g;
+s/my \@pipelines = qw\(.*?\);/my \@pipelines = qw(beats-filebeat sqs-input);/s;
+' generate_batch10b_requests.pl
+```
+
+Validate the script parameters:
+
+```
+grep -nE \
+'my \$(source|conf_dir|out_dir)|my @pipelines' \
+generate_batch10b_requests.pl
+```
+
+Expected:
+
+```
+my $source = "non-lma-dev-post-recovery-batch10a-fixed.json";
+my $conf_dir = "batch10b-routing-pipelines";
+my $out_dir = "devtools-recovery-batch10b";
+
+my @pipelines = qw(beats-filebeat sqs-input);
+```
+
+Generate the requests:
+
+```
+echo "$DEV_USER"
+
+perl -c generate_batch10b_requests.pl
+
+perl generate_batch10b_requests.pl
+
+ls -lrt devtools-recovery-batch10b/
+```
+
+Expected:
+
+```
+generate_batch10b_requests.pl syntax OK
+
+GENERATED: devtools-recovery-batch10b/beats-filebeat.txt
+GENERATED: devtools-recovery-batch10b/sqs-input.txt
+
+Total requests generated: 2
+```
+
+## **6. Deployment approach**
+
+Once the generated requests have been reviewed, deploy individually in **Non-LMA Kibana Dev Tools only**.
+
+First execute `GET /` and confirm the cluster name matches your personal DEV environment. Also confirm neither live pipeline has changed since the Batch 10A export.
+
+| Order | Pipeline         |
+| ----- | ---------------- |
+| 1     | `sqs-input`      |
+| 2     | `beats-filebeat` |
+
+Both updates are upstream routing changes, so validate the downstream pipelines are running before deployment.
+
+## **7. Current LMA-3785 status**
+
+Initial DEV pipelines
+
+# **58**
+
+Current DEV pipelines
+
+# **65**
+
+New pipelines
+
+# **7**
+
+27 existing pipeline updates
+
+Completed
+
+7 missing pipelines created
+
+Completed
+
+5 DEV-only pipelines retained
+
+Completed
+
+Batch 10A recovery snapshot
+
+Completed
+
+Batch 10B routing updates
+
+Pending
+
+EKS and GuardDuty integration validation
+
+Pending
+
+Final snapshot and startup object library update
+
+Pending
+
+**For now, complete Steps 2–5 and share the diff output and generated request results before deploying.** The scope of this batch is deliberately limited to three missing routes; EKS, GuardDuty, other routing differences and end-to-end ingestion validation remain separate review items.
