@@ -1,0 +1,183 @@
+**Recovery Batch 7 —&#x20;**`sqs-aws-waf`**&#x20;has been successfully deployed and reload-validated in Non-LMA DEV.**
+
+Your screenshot confirms the following results.
+
+**Logstash health**
+
+GREEN
+
+Today's successful reloads
+
+# **3**
+
+Failed reloads
+
+# **0**
+
+**sqs-aws-waf**
+
+Successful reload: 2 December 2026, 13:34:10 UTCFailures: 0 · Last error: null
+
+No ERROR or FATAL entries returned after 12:45 UTC in the checked log file.
+
+There is no need to restart Logstash.
+
+## **1. Overall progress — LMA-3785**
+
+Existing pipelines requiring filter synchronisation
+
+# **24 / 27**
+
+**88.9%**
+
+24 pipelines deployed and reload-validated across seven batches.
+
+| Activity                   | Count | Status    |
+| -------------------------- | ----- | --------- |
+| Recovery Batch 1           | 3     | Completed |
+| Recovery Batch 2           | 5     | Completed |
+| Recovery Batch 3           | 5     | Completed |
+| Recovery Batch 4           | 5     | Completed |
+| Recovery Batch 5           | 3     | Completed |
+| Recovery Batch 6           | 2     | Completed |
+| Recovery Batch 7 — WAF     | 1     | Completed |
+| New pipelines              | 7     | Pending   |
+| Filebeat and SQS routing   | 2     | Pending   |
+| S3 output and dependencies | —     | On hold   |
+| Squid pipeline             | 1     | On hold   |
+| Final snapshot             | —     | Pending   |
+| Startup object library     | —     | Pending   |
+
+## **2. Take an interim snapshot now**
+
+Before proceeding with the remaining pipelines, I recommend taking a checkpoint snapshot to protect all the changes completed so far.
+
+Execute in **Non-LMA Kibana Dev Tools**.
+
+First, confirm the repository settings:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines
+```
+
+Confirm it is the approved Non-LMA repository and then execute:
+
+```
+PUT /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-post-batch7-lma-3785-2026-12-02?wait_for_completion=true
+{
+  "indices": "-*",
+  "include_global_state": false,
+  "feature_states": [
+    "logstash_management"
+  ],
+  "ignore_unavailable": false,
+  "partial": false,
+  "metadata": {
+    "ticket": "LMA-3785",
+    "environment": "non-lma",
+    "description": "Checkpoint after recovery batches 1 to 7 and 24 existing pipeline updates"
+  }
+}
+```
+
+This backs up the entire Logstash management feature state, including all stored pipeline configurations, not just the 24 updated pipelines. It excludes regular data indices and global cluster state.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+### **Verify the snapshot**
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-post-batch7-lma-3785-2026-12-02?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards,snapshots.failures
+```
+
+Expected results:
+
+```
+"state": "SUCCESS",
+"failures": [],
+"shards": {
+  "total": 1,
+  "failed": 0,
+  "successful": 1
+}
+```
+
+Confirm `.logstash` and `logstash_management` are included.
+
+## **3. Export the latest Non-LMA pipelines**
+
+Execute:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the complete response in your existing local folder:
+
+```
+~/lma-pipeline-comparison/refresh-2026-12-01/
+```
+
+Filename:
+
+```
+non-lma-dev-post-recovery-batch7.json
+```
+
+The expected pipeline count remains **58**, because we have updated existing pipelines without creating new ones in the recovery batches.
+
+## **4. Prepare the next batch — new pipelines**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+awk -F, 'NR>1 && $3=="PREPARE_NEW" {print $1}' sync-results/filter-comparison.csv
+```
+
+Based on our previous comparison, the following seven new pipelines are pending.
+
+| Pipeline                         | Deployment order              |
+| -------------------------------- | ----------------------------- |
+| `sqs-common-integration-output`  | First — downstream dependency |
+| `beats-cds-logs`                 | Second                        |
+| `beats-power-bi`                 | Second                        |
+| `sqs-aws-eks-control-plane-logs` | Second                        |
+| `sqs-aws-fsx`                    | Second                        |
+| `sqs-aws-glue-logs`              | Second                        |
+| `sqs-aws-guardduty-logs`         | Second                        |
+
+We should validate their environment-specific configurations and dependencies before deploying them.
+
+## **5. Remaining implementation sequence**
+
+Existing pipeline synchronisation — 24 pipelines
+
+Post-Batch 7 checkpoint snapshot
+
+Next immediate activity
+
+Export latest Non-LMA configurations
+
+Prepare and deploy seven new pipelines
+
+Update Filebeat and SQS parent routing
+
+Resolve S3 output and dependent pipelines
+
+Discuss Squid pipeline with team
+
+Final comparison and functional validation
+
+Create final Logstash snapshot
+
+Update startup object library with final snapshot ID
+
+**For now, complete Steps 2, 3 and 4.** Do not update the startup object library with the interim snapshot ID, deploy the S3-related changes or modify `beats-squid-logs` yet.
+
+Also, the successful reload confirms that WAF configuration loading passed; functional validation of the corrected country field and DEV-specific Stage condition remains outstanding.
