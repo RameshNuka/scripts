@@ -1,0 +1,132 @@
+**Batch 10B deployment and reload validation completed successfully in Non-LMA DEV.** All four screenshots show the expected results.
+
+## **1. Batch 10B validation results**
+
+## **Deployment successful**
+
+Logstash status
+
+# **GREEN**
+
+Reload failures
+
+# **0**
+
+Successful reloads
+
+# **8**
+
+New ERROR / FATAL messages
+
+# **0**
+
+| Pipeline            | Status                       |
+| ------------------- | ---------------------------- |
+| `beats-cds-logs`    | Running                      |
+| `sqs-aws-glue-logs` | Running                      |
+| `sqs-aws-fsx`       | Running                      |
+| `sqs-input`         | Reload successful – 18:45:32 |
+| `beats-filebeat`    | Reload successful – 18:46:01 |
+
+Both routing pipelines show `last_error: null` and zero reload failures.
+
+The initial curl error occurred because `$LS_IP` was not set in the new terminal session. You corrected it successfully.
+
+## **2. Verify total running pipelines**
+
+Run on the Non-LMA EC2 server:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/pipelines" \
+| python3 -c 'import json,sys; d=json.load(sys.stdin); print("Total running pipelines:",len(d["pipelines"]))'
+```
+
+Expected:
+
+```
+Total running pipelines: 65
+```
+
+## **3. Export post-Batch 10B configuration**
+
+Go to **Non-LMA Kibana Dev Tools** and execute:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response on your Mac as:
+
+```
+non-lma-dev-post-recovery-batch10b.json
+```
+
+Save it under your existing working directory:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+## **4. Create post-Batch 10B snapshot**
+
+Execute only in **Non-LMA DEV Kibana Dev Tools**.
+
+```
+PUT /_snapshot/s3_repo_logstash_pipelines/non-lma-lma-3785-post-batch10b-2026-12-02?wait_for_completion=true
+{
+  "indices": "-*",
+  "include_global_state": false,
+  "feature_states": [
+    "logstash_management"
+  ],
+  "partial": false,
+  "metadata": {
+    "ticket": "LMA-3785",
+    "environment": "non-lma-dev",
+    "description": "Post Batch 10B Logstash pipeline synchronisation and routing updates"
+  }
+}
+```
+
+Verify the snapshot:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-lma-3785-post-batch10b-2026-12-02?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards,snapshots.failures
+```
+
+Expected: `SUCCESS`, one successful shard and zero failed shards.
+
+## **5. Overall LMA-3785 status**
+
+Based on the latest pipeline inventory and deployment evidence:
+
+Com-LMA PROD pipelines
+
+# **61**
+
+Non-LMA DEV pipelines (expected)
+
+# **65**
+
+**Common pipelines**
+
+**60 / 61**
+
+98.4% pipeline presence parity — not full functional parity
+
+| Outstanding item                      | Status                         |
+| ------------------------------------- | ------------------------------ |
+| `beats-s3-output`                     | On hold – environment-specific |
+| Five DEV-only pipelines               | Retained                       |
+| Kubernetes EKS pipeline               | Deployed                       |
+| AWS GuardDuty pipeline                | Deployed                       |
+| EKS and GuardDuty upstream routing    | Deferred                       |
+| AWS and Kubernetes integration assets | Pending                        |
+| End-to-end ingestion validation       | Pending                        |
+| Post-Batch 10B backup                 | Next action                    |
+| Final PROD vs DEV comparison          | Pending                        |
+
+**My recommendation:** Take the JSON export and snapshot now. After that, perform the final consolidated comparison of Com-LMA PROD and Non-LMA DEV, document the intentional environment-specific differences, and prepare the LMA-3785 Jira update.
+
+No further pipeline configuration changes are required at this stage unless the final comparison identifies an outstanding issue.
