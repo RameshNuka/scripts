@@ -1,0 +1,251 @@
+Now that you have created `non-lma-dev-post-recovery-batch9.json`, the next step is to validate the export and **take an intermediate snapshot of all 63 Non-LMA Logstash pipelines** before proceeding with the remaining three missing pipelines.
+
+You do not need to redeploy any of the completed batches.
+
+## **Step 1 – Correct the exported JSON**
+
+As the previous Kibana exports required JSON formatting correction, reuse your existing Perl script.
+
+Run on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p batch9-json-fix
+
+cp fix_latest_json.pl batch9-json-fix/
+
+cp com-lma-prod-latest.json batch9-json-fix/
+
+cp non-lma-dev-post-recovery-batch9.json \
+batch9-json-fix/non-lma-dev-latest.json
+
+cd batch9-json-fix
+
+perl fix_latest_json.pl
+```
+
+Expected DEV output:
+
+```
+Converted strings: 63
+Total pipelines: 63
+JSON validation: SUCCESS
+```
+
+Copy the corrected JSON back to your working directory:
+
+```
+cp non-lma-dev-latest-fixed.json \
+../non-lma-dev-post-recovery-batch9-fixed.json
+
+cd ..
+```
+
+## **Step 2 – Validate all three Batch 9 pipelines**
+
+Run the following on your Mac:
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+die "Invalid export\n" unless ref($d) eq "HASH";
+
+print "Total pipelines: ", scalar(keys %$d), "\n";
+
+for my $id (qw(beats-filebeat beats-squid-logs sqs-input)) {
+
+    open my $fh, "<:encoding(UTF-8)",
+        "batch9-filter-pipelines/$id.conf"
+        or die "Cannot open $id.conf: $!";
+
+    my $expected = do { local $/; <$fh> };
+    close $fh;
+
+    die "Missing pipeline: $id\n"
+        unless defined $d->{$id}{pipeline};
+
+    print "$id : ",
+        ($expected eq $d->{$id}{pipeline}
+        ? "MATCHED" : "REVIEW_REQUIRED"), "\n";
+}
+' non-lma-dev-post-recovery-batch9-fixed.json
+```
+
+Expected output:
+
+```
+Total pipelines: 63
+beats-filebeat : MATCHED
+beats-squid-logs : MATCHED
+sqs-input : MATCHED
+```
+
+This confirms that the deployed pipeline configurations match the locally prepared Batch 9 configurations. If any comparison fails, review it before proceeding.
+
+## **Step 3 – Create an intermediate snapshot**
+
+Open **Non-LMA DEV Kibana → Dev Tools**.
+
+Check the repository that you previously configured and verified:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines
+```
+
+Check the existing snapshots:
+
+```
+GET /_cat/snapshots/s3_repo_logstash_pipelines?v
+```
+
+Confirm that this is the approved writable repository and that another Elasticsearch cluster is not writing concurrently to the same repository.
+
+Create a new snapshot:
+
+```
+PUT /_snapshot/s3_repo_logstash_pipelines/non-lma-lma-3785-post-batch9-2026-12-02?wait_for_completion=true
+{
+  "indices": "-*",
+  "include_global_state": false,
+  "feature_states": [
+    "logstash_management"
+  ],
+  "partial": false,
+  "metadata": {
+    "ticket": "LMA-3785",
+    "environment": "non-lma-dev",
+    "description": "Intermediate snapshot after Batch 9 pipeline synchronisation"
+  }
+}
+```
+
+This backs up the `.logstash` system index through its feature state without including application data indices or unrelated cluster configuration.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **Step 4 – Verify the snapshot**
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-lma-3785-post-batch9-2026-12-02?filter_path=snapshots.snapshot,snapshots.uuid,snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards,snapshots.failures
+```
+
+Expected result:
+
+```
+{
+  "snapshots": [
+    {
+      "snapshot": "non-lma-lma-3785-post-batch9-2026-12-02",
+      "indices": [
+        ".logstash"
+      ],
+      "state": "SUCCESS",
+      "shards": {
+        "total": 1,
+        "failed": 0,
+        "successful": 1
+      },
+      "feature_states": [
+        {
+          "feature_name": "logstash_management",
+          "indices": [
+            ".logstash"
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Save the actual snapshot name and UUID for reference.
+
+**Do not update the startup object library yet.** This is an intermediate recovery snapshot, not the final snapshot.
+
+## **Step 5 – Remaining pipeline work**
+
+Once the snapshot is successful, we can proceed with the remaining dependencies.
+
+| Pipeline                         | Status   | Next action                            |
+| -------------------------------- | -------- | -------------------------------------- |
+| `sqs-aws-eks-control-plane-logs` | Pending  | Integration templates and routing      |
+| `sqs-aws-guardduty-logs`         | Pending  | Integration templates and routing      |
+| `beats-s3-output`                | On hold  | Confirm Non-LMA requirement with Chris |
+| `beats-auditbeat-output`         | Retained | No filter change required              |
+| `beats-packetbeat-output`        | Retained | No filter change required              |
+| `beats-winlogbeat-output`        | Retained | No filter change required              |
+
+The EKS and GuardDuty pipelines require particular attention because their integration-specific index templates are available in Com-LMA but were not found in Non-LMA.
+
+## **Overall LMA-3785 status**
+
+Existing pipeline filter updates
+
+# **27 / 27**
+
+**100% deployed**
+
+Functional validation and intentional environment differences still need to be accounted for.
+
+Production pipeline coverage in Non-LMA
+
+# **58 / 61**
+
+**95.1%**
+
+Original Non-LMA pipelines
+
+**58**
+
+New pipelines created
+
+**5**
+
+Current Non-LMA pipelines
+
+**63**
+
+DEV-only pipelines retained
+
+**5**
+
+Missing production pipelines
+
+**3**
+
+## **Remaining activities checklist**
+
+Remaining activities
+
+0 of 11 completed
+
+Validate post-Batch 9 JSON
+
+Create intermediate snapshot
+
+Verify snapshot SUCCESS
+
+Resolve EKS and GuardDuty integration dependencies
+
+Confirm S3 output requirement
+
+Complete upstream routing changes where required
+
+Perform final PROD versus DEV comparison
+
+Complete end-to-end ingestion validation
+
+Create final Logstash snapshot
+
+Update startup object library with final snapshot ID
+
+Update and close LMA-3785
+
+**For now, complete Steps 1–4 and share the snapshot verification output.** This will safeguard all your completed pipeline changes before we proceed with the remaining pipelines.
+
+Continue using the Jenkins dynamic start/stop job rather than `destroy-then-apply`.
