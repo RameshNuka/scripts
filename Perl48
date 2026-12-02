@@ -1,0 +1,317 @@
+Your screenshots confirm that the **Batch 8B preliminary validation has passed**. The four new pipelines are pointing to the correct existing downstream pipeline, `beats-filebeat-output`, and the EC2 instance has sufficient apparent resource headroom to proceed with a staged deployment.
+
+## **1. Validation results**
+
+| Validation                           | Result     |
+| ------------------------------------ | ---------- |
+| `beats-cds-logs` routing             | Passed     |
+| `beats-power-bi` routing             | Passed     |
+| `sqs-aws-fsx` routing                | Passed     |
+| `sqs-aws-glue-logs` routing          | Passed     |
+| Production reference scan            | No matches |
+| `beats-filebeat-output` availability | Running    |
+| Logstash status                      | Green      |
+| Downstream queued events             | 0          |
+
+Available memory
+
+# **17 GiB**
+
+30 GiB total RAM
+
+Available /data disk
+
+# **93 GB**
+
+98 GB total capacity
+
+The production hostname displayed at the top of your first screenshot appears to be earlier terminal output. Your latest scan of `new-dev-pipelines/*.conf` returned no matching production references.
+
+We can now generate the Batch 8B deployment requests.
+
+## **2. Generate&#x20;**`generate_batch8b_requests.pl`
+
+Run the following on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+```
+mkdir -p devtools-recovery-batch8b
+```
+
+Copy and paste this complete script:
+
+```
+cat > generate_batch8b_requests.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+
+my $source = "com-lma-prod-latest-fixed.json";
+my $conf_dir = "new-dev-pipelines";
+my $out_dir = "devtools-recovery-batch8b";
+
+my @pipelines = qw(
+    beats-cds-logs
+    beats-power-bi
+    sqs-aws-fsx
+    sqs-aws-glue-logs
+);
+
+my $username = $ENV{DEV_USER}
+    or die "DEV_USER is not set\n";
+
+die "Replace placeholder username\n"
+    if $username eq "your-dev-username";
+
+sub read_file {
+    my ($file) = @_;
+
+    open my $fh, '<:raw', $file
+        or die "Cannot open $file: $!\n";
+
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+
+    return $content;
+}
+
+my $json = JSON::PP->new->utf8->pretty->canonical;
+
+my $data = $json->decode(read_file($source));
+
+mkdir $out_dir unless -d $out_dir;
+
+foreach my $id (@pipelines) {
+
+    die "Pipeline missing in PROD export: $id\n"
+        unless ref($data->{$id}) eq 'HASH';
+
+    my %body = %{ $data->{$id} };
+
+    my $config = read_file("$conf_dir/$id.conf");
+
+    utf8::decode($config)
+        or die "Invalid UTF-8 config: $id\n";
+
+    die "Unexpected production reference: $id\n"
+        if $config =~ /elastic\.lm\.com\.|beats-s3-output|your-dev-username/i;
+
+    die "Incorrect input address: $id\n"
+        unless $config =~ /address\s*=>\s*"\Q$id\E"/;
+
+    die "Expected downstream output missing: $id\n"
+        unless $config =~ /send_to\s*=>\s*"beats-filebeat-output"/;
+
+    $body{pipeline} = $config;
+    $body{username} = $username;
+
+    $body{last_modified} =
+        strftime("%Y-%m-%dT%H:%M:%S", gmtime)
+        . ".000Z";
+
+    my $file = "$out_dir/$id.txt";
+
+    open my $out, '>:raw', $file
+        or die "Cannot create $file: $!\n";
+
+    print $out "PUT /_logstash/pipeline/$id\n";
+    print $out $json->encode(\%body);
+
+    close $out;
+
+    print "GENERATED: $file\n";
+}
+
+print "\nTotal requests generated: ",
+    scalar(@pipelines), "\n";
+
+print "Review required before deployment.\n";
+PERL
+```
+
+This script only generates local deployment request files. It does not connect to or modify either Elasticsearch environment.
+
+## **3. Execute the script**
+
+```
+echo "$DEV_USER"
+```
+
+Confirm your authorised Non-LMA username is displayed.
+
+```
+perl -c generate_batch8b_requests.pl
+```
+
+```
+perl generate_batch8b_requests.pl
+```
+
+```
+ls -lrt devtools-recovery-batch8b/
+```
+
+Expected output:
+
+```
+GENERATED: devtools-recovery-batch8b/beats-cds-logs.txt
+GENERATED: devtools-recovery-batch8b/beats-power-bi.txt
+GENERATED: devtools-recovery-batch8b/sqs-aws-fsx.txt
+GENERATED: devtools-recovery-batch8b/sqs-aws-glue-logs.txt
+
+Total requests generated: 4
+Review required before deployment.
+```
+
+## **4. Perform pre-deployment validation**
+
+Check the generated requests for unwanted references.
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' devtools-recovery-batch8b/*.txt
+```
+
+Expected: no output.
+
+Check the pipeline settings inherited from production:
+
+```
+for file in devtools-recovery-batch8b/*.txt; do
+    echo "===== $file ====="
+    perl -MJSON::PP -0777 -ne '
+        s/\A[^\n]*\n//;
+        my $d = decode_json($_);
+        print JSON::PP->new->pretty->encode(
+            $d->{pipeline_settings}
+        );
+    ' "$file"
+done
+```
+
+Review the workers, batch size and persistent queue settings before deployment. Because these are new pipelines, we are using production metadata as the starting point rather than existing DEV metadata.
+
+Open the generated requests:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch8b/
+```
+
+## **5. Deploy in Non-LMA DEV**
+
+**Important: Close the Com-LMA Kibana tab before proceeding.**
+
+Run the following in Non-LMA Kibana Dev Tools:
+
+```
+GET /
+```
+
+Confirm the Non-LMA cluster name and UUID.
+
+Also check that the four pipelines are still absent:
+
+```
+GET /_logstash/pipeline/beats-cds-logs,beats-power-bi,sqs-aws-fsx,sqs-aws-glue-logs
+```
+
+Review the full response before proceeding. The PUT API can create a new pipeline or overwrite an existing one.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API docs (v8)
+
+
+
+Assuming your Batch 8A checkpoint backup is available, deploy the four generated requests individually in this order:
+
+| Order | Request file            | Expected running count |
+| ----- | ----------------------- | ---------------------- |
+| 1     | `beats-cds-logs.txt`    | 60                     |
+| 2     | `beats-power-bi.txt`    | 61                     |
+| 3     | `sqs-aws-fsx.txt`       | 62                     |
+| 4     | `sqs-aws-glue-logs.txt` | 63                     |
+
+Validate each pipeline before deploying the next one.
+
+## **6. Post-deployment validation on EC2**
+
+```
+LS_IP="172.25.183.56"
+```
+
+Check overall health:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Check all four new pipelines:
+
+```
+for pipeline in beats-cds-logs beats-power-bi sqs-aws-fsx sqs-aws-glue-logs; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty"
+    echo ""
+done
+```
+
+Check pipeline startup logs:
+
+```
+grep -E 'Pipeline started|Pipelines running' /var/log/logstash/logstash-plain.log | tail -10
+```
+
+Check errors since Batch 8A:
+
+```
+awk '$0 >= "[2026-12-02T15:23:00" && $0 ~ /\[(ERROR|FATAL)[[:space:]]*\]/' /var/log/logstash/logstash-plain.log
+```
+
+For newly created pipelines, a reload success count of zero is acceptable if the pipeline has started successfully.
+
+Also note that the existing `beats-filebeat-output` statistics show events being processed but do not independently prove successful Elasticsearch indexing for these four new pipelines. Functional ingestion validation is still required.
+
+## **7. Remaining activities after Batch 8B**
+
+**Batches 1–7**
+
+24 existing pipelines updated
+
+Completed
+
+**Batch 8A**
+
+Common integration output
+
+Completed
+
+**Batch 8B**
+
+CDS, Power BI, FSx and Glue
+
+Ready
+
+**Batch 8C**
+
+EKS audit logs and GuardDuty
+
+On hold
+
+**Batch 9**
+
+Upstream routing changes
+
+Pending
+
+**Final snapshot**
+
+S3 snapshot and startup object library update
+
+Pending
+
+**Proceed with Batch 8B only.** Once deployed, we should have 63 running pipelines in Non-LMA, assuming no other changes. Keep Batch 8C, the upstream routing changes and other previously identified on-hold pipelines unchanged until their dependencies are resolved.
