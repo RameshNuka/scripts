@@ -1,0 +1,144 @@
+**Batch 10A deployment appears successful.** Logstash is healthy, and the screenshot confirms that the GuardDuty pipeline is running with no non-running pipelines reported.
+
+## **1. Validation results**
+
+| Parameter                             | Result               |
+| ------------------------------------- | -------------------- |
+| Logstash version                      | 8.19.14              |
+| Logstash status                       | GREEN                |
+| Reload failures                       | 0                    |
+| Reload successes                      | 6                    |
+| Non-running pipelines                 | None                 |
+| GuardDuty pipeline                    | Running              |
+| EKS pipeline                          | Confirm individually |
+| Kubernetes and AWS integration assets | Pending              |
+
+New pipeline creation does not necessarily increase the reload success counter, so the value of six is not a concern.
+
+## **2. Confirm all 65 pipelines are running**
+
+Execute on your **AWS Logstash EC2 instance**:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" |
+python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+p = d["pipelines"]
+print("Logstash status:", d["status"])
+print("Total running pipelines:", len(p))
+
+for name in [
+    "sqs-aws-eks-control-plane-logs",
+    "sqs-aws-guardduty-logs",
+    "sqs-common-integration-output"
+]:
+    if name in p:
+        print(name, ": RUNNING")
+        print("  Events:", p[name].get("events"))
+    else:
+        print(name, ": MISSING")
+'
+```
+
+Expected:
+
+```
+Logstash status: green
+Total running pipelines: 65
+sqs-aws-eks-control-plane-logs : RUNNING
+sqs-aws-guardduty-logs : RUNNING
+sqs-common-integration-output : RUNNING
+```
+
+The Logstash Node Stats API provides individual pipeline runtime and event-processing statistics.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+Zero events for the two new pipelines are acceptable at this stage because we have not enabled their upstream routing.
+
+## **3. Check errors after Batch 10A deployment**
+
+```
+awk '$0 >= "[2026-12-02T17:50:00" && $0 ~ /\[(ERROR|FATAL)[[:space:]]*\]/' \
+/var/log/logstash/logstash-plain.log
+```
+
+Expected: No output.
+
+## **4. Export the latest Non-LMA pipelines**
+
+In **Non-LMA Kibana Dev Tools**, execute:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response on your Mac as:
+
+```
+non-lma-dev-post-recovery-batch10a.json
+```
+
+Save it under:
+
+```
+~/lma-pipeline-comparison/refresh-2026-12-01/
+```
+
+## **5. Overall progress**
+
+Expected Com-LMA pipeline coverage after Batch 10A
+
+# **60 / 61**
+
+**98.4%**
+
+Original Non-LMA pipelines
+
+**58**
+
+Existing pipelines updated
+
+**27**
+
+New pipelines created
+
+**7**
+
+DEV-only pipelines retained
+
+**5**
+
+Expected total Non-LMA pipelines
+
+**65**
+
+Remaining missing pipeline
+
+**1**
+
+## **6. Remaining activities**
+
+| Activity                              | Status                     |
+| ------------------------------------- | -------------------------- |
+| Batch 1–9                             | Completed                  |
+| Intermediate S3 snapshot              | Completed                  |
+| Batch 10A                             | Final runtime confirmation |
+| Batch 10B – SQS routing               | Pending                    |
+| `beats-s3-output`                     | On hold                    |
+| Kubernetes and AWS integration assets | Permission dependency      |
+| Final configuration comparison        | Pending                    |
+| Final snapshot                        | Pending                    |
+| Startup object library update         | Pending                    |
+
+**Next action:** Confirm the 65 running pipelines and export the post-Batch 10A JSON.
+
+After that, we can prepare Batch 10B by adding the EKS and GuardDuty routing to `sqs-input`, retaining the existing Non-LMA routing and filter configurations. However, keep the new routes disabled until we confirm ingestion compatibility or agree with Chris to defer functional validation.
+
+No environment rebuild or Logstash restart is required.
