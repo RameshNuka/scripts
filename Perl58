@@ -1,0 +1,111 @@
+**Yes, you can deploy both Logstash pipelines without installing the Kubernetes and AWS integrations in Non-LMA.**
+
+However, there is a distinction between successful Logstash pipeline deployment and full Elasticsearch integration functionality.
+
+Your `sqs-common-integration-output` pipeline is already running and connected to Non-LMA Elasticsearch. Your earlier template simulation also confirmed that the generic `logs` template is available for both datasets.
+
+| Functionality                             | Without integrations                             |
+| ----------------------------------------- | ------------------------------------------------ |
+| Create Logstash pipelines                 | Supported                                        |
+| Start Logstash pipelines                  | Supported, subject to configuration dependencies |
+| Execute production filter blocks          | Supported                                        |
+| Route events to common integration output | Supported                                        |
+| Create data streams                       | Possible using the generic logs template         |
+| Integration-specific field mappings       | Not available                                    |
+| Integration-specific ingest processing    | Not available                                    |
+| Integration-specific dashboards           | Not available                                    |
+
+For LMA-3785, I recommend deploying the two pipelines with their original Com-LMA filter blocks unchanged, validating their runtime status, and documenting the missing integration assets as an outstanding dependency.
+
+## **2. Proceed with Batch 10 deployment**
+
+I recommend the following deployment sequence:
+
+| Batch | Pipeline                         | Action                                   |
+| ----- | -------------------------------- | ---------------------------------------- |
+| 10A   | `sqs-aws-eks-control-plane-logs` | Deploy                                   |
+| 10A   | `sqs-aws-guardduty-logs`         | Deploy                                   |
+| 10B   | `sqs-input`                      | Enable new routing after validation      |
+| 11    | `beats-s3-output`                | Keep on hold until requirement confirmed |
+
+Deploy the destination pipelines first. Logstash pipeline-to-pipeline communication can block upstream processing if the downstream destination is unavailable.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **3. Validate the configurations**
+
+Run on your Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+for pipeline in sqs-aws-eks-control-plane-logs sqs-aws-guardduty-logs; do
+    echo "===== $pipeline ====="
+    grep -nE 'address|send_to|hosts|data_stream|Stage|patterns_dir|dictionary_path' "new-dev-pipelines/$pipeline.conf"
+done
+```
+
+Check for unwanted production references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' \
+new-dev-pipelines/sqs-aws-eks-control-plane-logs.conf \
+new-dev-pipelines/sqs-aws-guardduty-logs.conf
+```
+
+Expected: No output.
+
+We should retain the following configurations:
+
+```
+ecs_compatibility => v8
+data_stream => true
+```
+
+These are already configured in your common integration output pipeline. There is no need to change them. Elasticsearch supports data stream ingestion through Logstash without an Elastic Agent integration.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **4. Expected pipeline count**
+
+Current pipelines
+
+# **63**
+
+After Batch 10A
+
+# **65**
+
+Missing from PROD
+
+# **1**
+
+Production pipeline coverage after Batch 10A
+
+# **60 / 61**
+
+**98.4%**
+
+Includes five retained DEV-only pipelines in the total of 65.
+
+## **5. What to communicate to Chris**
+
+Hi Chris, Kubernetes and AWS integrations are installed in Com-LMA but not in Non-LMA, and I don't currently have permission to install the integration assets.
+
+I'm proceeding with synchronising the EKS control-plane and GuardDuty Logstash pipelines, retaining the production filter blocks. I'll validate the pipeline deployment separately, but full ingestion validation and integration-specific mappings will remain dependent on the missing integration assets.
+
+## **6. Important recommendation**
+
+You can proceed without installing the integrations, but I would keep the new `sqs-input` routing disabled until representative test events have been successfully processed and indexed.
+
+If data streams are created using the generic logs template, installing the integrations later will not automatically correct all existing field mappings or reprocess historical documents.
+
+**For now, proceed with Batch 10A.** No integration installation, manual index template creation, Logstash restart or environment rebuild is required simply to deploy these two pipeline configurations.
