@@ -1,0 +1,154 @@
+**Batch 9 requests have been generated successfully.** All the validation checks shown in your screenshot have passed.
+
+## **1. Validation results**
+
+| Validation                                | Status        |
+| ----------------------------------------- | ------------- |
+| Latest Non-LMA JSON export – 63 pipelines | Passed        |
+| JSON formatting correction                | Passed        |
+| `beats-filebeat` baseline comparison      | Matched       |
+| `beats-squid-logs` baseline comparison    | Matched       |
+| `sqs-input` baseline comparison           | Matched       |
+| Batch 9 generator syntax                  | Passed        |
+| Three Dev Tools requests generated        | Passed        |
+| Unwanted production references            | None detected |
+
+The generator is also correctly referencing `non-lma-dev-post-recovery-batch8b-fixed.json`.
+
+## **2. Final routing dependency check**
+
+Before deployment, execute the following on your Mac terminal:
+
+```
+for pipeline in beats-filebeat beats-squid-logs sqs-input; do
+    echo "===== $pipeline ====="
+    diff -u \
+    "sync-results/dev-current/$pipeline.conf" \
+    "batch9-filter-pipelines/$pipeline.conf" |
+    grep -E '^[+-].*(Stage|Account|Application|Environment|tags|send_to|address|hosts|bucket|queue|drop|remove_field|rename)'
+done
+```
+
+This is particularly important for `beats-filebeat` and `sqs-input` because they are shared routing pipelines.
+
+As Chris suggested, we will retain the complete production filter blocks. This check is to identify any impact on the existing Non-LMA routing, not to selectively rewrite the filters.
+
+## **3. Open the Batch 9 requests**
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch9/
+```
+
+Once the routing review passes, deploy individually in the following order:
+
+| Order | Pipeline           |
+| ----- | ------------------ |
+| 1     | `beats-squid-logs` |
+| 2     | `beats-filebeat`   |
+| 3     | `sqs-input`        |
+
+**Important:** Close the Com-LMA Kibana tab before deployment. Execute the PUT requests only in your Non-LMA DEV Kibana.
+
+## **4. Validate after each deployment**
+
+Execute on your AWS Logstash EC2 instance.
+
+```
+sudo su -
+
+LS_IP="172.25.183.56"
+```
+
+Check individual pipeline reloads:
+
+```
+for pipeline in beats-squid-logs beats-filebeat sqs-input; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Expected for each updated pipeline:
+
+```
+"failures": 0,
+"successes": 1,
+"last_error": null,
+"last_failure_timestamp": null
+```
+
+The successful reload count may be higher if a pipeline has previously been reloaded. Check that the latest success timestamp corresponds to this deployment.
+
+Check overall Logstash health:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected, assuming no intervening restarts or other reloads:
+
+```
+"status": "green",
+"reloads": {
+    "failures": 0,
+    "successes": 6
+}
+```
+
+## **5. Overall LMA-3785 progress**
+
+Existing pipeline filter synchronisation
+
+# **24 / 27**
+
+**89%**
+
+Recovery Batch 1–5
+
+21 updated
+
+Batch 6
+
+2 updated
+
+Batch 7 – WAF
+
+1 updated
+
+Batch 8A–8B
+
+5 created
+
+Batch 9 preparation
+
+3 generated
+
+Batch 9 deployment
+
+Pending
+
+EKS and GuardDuty
+
+On hold
+
+S3 output
+
+On hold
+
+Final functional validation
+
+Pending
+
+Final Logstash snapshot
+
+Pending
+
+Startup object library update
+
+Pending
+
+Current Non-LMA pipeline count
+
+**63**
+
+**Next action:** Execute Step 2 and share the output before deploying Batch 9. The generated requests have passed the static checks, but we still need to confirm routing compatibility. No environment rebuild or manual Logstash restart is required.
