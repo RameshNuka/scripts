@@ -1,0 +1,142 @@
+Your screenshot confirms the **seven new pipelines identified for deployment in Non-LMA DEV**. This matches our earlier comparison results.
+
+We can now proceed with **Batch 8 — New pipeline deployment**, following the dependency order and retaining Non-LMA-specific configurations.
+
+## **1. Batch 8 deployment plan**
+
+| Pipeline                         | Batch | Status          |
+| -------------------------------- | ----- | --------------- |
+| `sqs-common-integration-output`  | 8A    | Prepare first   |
+| `beats-cds-logs`                 | 8B    | Pending         |
+| `beats-power-bi`                 | 8B    | Pending         |
+| `sqs-aws-eks-control-plane-logs` | 8B    | Pending         |
+| `sqs-aws-fsx`                    | 8B    | Pending         |
+| `sqs-aws-glue-logs`              | 8B    | Pending         |
+| `sqs-aws-guardduty-logs`         | 8B    | Pending         |
+| `beats-filebeat`                 | 9     | Routing changes |
+| `sqs-input`                      | 9     | Routing changes |
+
+We should deploy downstream pipelines before updating the parent routing pipelines.
+
+## **2. Prepare the seven new pipelines**
+
+Execute on your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p new-dev-pipelines
+
+mkdir -p devtools-recovery-batch8a
+
+mkdir -p devtools-recovery-batch8b
+```
+
+Copy the latest Com-LMA configurations into a separate working directory.
+
+```
+while IFS= read -r pipeline; do
+    cp -n "sync-results/prod-current/$pipeline.conf" "new-dev-pipelines/" || break
+done < <(awk -F, 'NR>1 && $3=="PREPARE_NEW" {print $1}' sync-results/filter-comparison.csv)
+```
+
+Validate the files:
+
+```
+ls -lrt new-dev-pipelines/
+```
+
+```
+ls new-dev-pipelines/*.conf | wc -l
+```
+
+Expected count: **7**
+
+This will not modify your original Com-LMA or Non-LMA configuration files.
+
+## **3. Check environment-specific configurations**
+
+Run the following command:
+
+```
+grep -nEi 'hosts[[:space:]]*=>|send_to[[:space:]]*=>|address[[:space:]]*=>|bucket[[:space:]]*=>|queue[[:space:]]*=>|role_arn|Stage|dictionary_path|patterns_dir|pipeline[[:space:]]*=>' new-dev-pipelines/*.conf
+```
+
+Check for production references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|"prd"|prodstage|comstage' new-dev-pipelines/*.conf
+```
+
+Unlike the previous batches, these pipelines do not exist in Non-LMA. Therefore, we cannot simply retain existing DEV input and output blocks. We need to adapt the production configurations for DEV.
+
+## **4. Batch 8A — Common integration output**
+
+This is the first pipeline to prepare because other new pipelines may depend on it.
+
+Expected pipeline dependencies, subject to confirmation against the latest configurations.
+
+Check its complete configuration:
+
+```
+cat new-dev-pipelines/sqs-common-integration-output.conf
+```
+
+Use the existing Non-LMA Filebeat output pipeline as a reference:
+
+```
+cat sync-results/dev-current/beats-filebeat-output.conf
+```
+
+Open both configurations in VS Code:
+
+```
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+"$VSCODE" --diff \
+sync-results/dev-current/beats-filebeat-output.conf \
+new-dev-pipelines/sqs-common-integration-output.conf
+```
+
+We need to verify the following configuration parameters before deployment:
+
+| Parameter                       | Required action                 |
+| ------------------------------- | ------------------------------- |
+| Elasticsearch hosts             | Use Non-LMA endpoints           |
+| Username and password variables | Use existing Non-LMA references |
+| SSL configuration               | Follow Non-LMA configuration    |
+| Pipeline input address          | Retain new pipeline address     |
+| Index naming                    | Verify DEV compatibility        |
+| ILM settings                    | Verify compatibility            |
+| Ingest pipeline references      | Verify availability             |
+| Stage conditions                | Retain appropriate DEV logic    |
+
+Do not copy the entire Filebeat output block blindly, as the common integration pipeline may have different indexing requirements.
+
+## **5. Current implementation status**
+
+**Existing filter updates**
+
+24/27
+
+**New pipeline deployment (all identified)**
+
+0/8
+
+| Activity                      | Status      |
+| ----------------------------- | ----------- |
+| Recovery Batches 1–7          | Completed   |
+| Logstash reload validation    | Passed      |
+| New pipelines identified      | Completed   |
+| Batch 8A and 8B               | In progress |
+| `beats-s3-output`             | On hold     |
+| `beats-squid-logs`            | On hold     |
+| Parent routing updates        | Pending     |
+| Final snapshot                | Pending     |
+| Startup object library update | Pending     |
+
+**For now, execute Steps 2, 3 and 4 and share the output.** Mask any literal credentials before sharing.
+
+I will use those configuration details to determine the required DEV-specific changes for Batch 8A and 8B. We will need a separate request-generation approach for new pipelines because their metadata does not yet exist in Non-LMA.
+
+Also, your latest screenshot does not confirm whether the post-Batch 7 checkpoint snapshot and JSON export are completed. Ensure both are completed before deploying any new pipelines.
