@@ -1,0 +1,140 @@
+**Batch 8A has been successfully deployed in Non-LMA DEV.** Your screenshot confirms that the `sqs-common-integration-output` pipeline has started and established connectivity to the correct Non-LMA Elasticsearch endpoint.
+
+## **1. Batch 8A validation**
+
+Logstash health
+
+# **GREEN**
+
+Running pipelines
+
+# **59**
+
+Reload failures
+
+# **0**
+
+Non-running pipelines
+
+# **0**
+
+| Validation                             | Result  |
+| -------------------------------------- | ------- |
+| Correct Non-LMA Elasticsearch hostname | Passed  |
+| Elasticsearch connection               | Passed  |
+| Elasticsearch version detected         | 8.19.24 |
+| Pipeline initialisation                | Passed  |
+| Pipeline started                       | Passed  |
+| Pipeline count increased from 58 to 59 | Passed  |
+| Pipeline workers                       | 4       |
+| Batch size                             | 1000    |
+| End-to-end data ingestion              | Pending |
+
+The ECS compatibility message is informational. The pipeline-level default is disabled, but your Elasticsearch output explicitly specifies `ecs_compatibility => v8`.
+
+**No configuration changes or Logstash restart are required for Batch 8A at this stage.**
+
+## **2. Next step – Prepare Batch 8B**
+
+We can now proceed with the following four new pipelines. All four use the existing `beats-filebeat-output` pipeline.
+
+| Pipeline            | Destination             |
+| ------------------- | ----------------------- |
+| `beats-cds-logs`    | `beats-filebeat-output` |
+| `beats-power-bi`    | `beats-filebeat-output` |
+| `sqs-aws-fsx`       | `beats-filebeat-output` |
+| `sqs-aws-glue-logs` | `beats-filebeat-output` |
+
+The downstream pipeline must be available before enabling upstream routing; otherwise, Logstash can experience pipeline blocking.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **3. Review Batch 8B configurations**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+```
+for pipeline in beats-cds-logs beats-power-bi sqs-aws-fsx sqs-aws-glue-logs; do
+    echo "===== $pipeline ====="
+    grep -nE 'address|send_to|hosts|Stage|dictionary_path|patterns_dir|bucket|queue|role_arn' "new-dev-pipelines/$pipeline.conf"
+done
+```
+
+Check for production references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' new-dev-pipelines/*.conf
+```
+
+Expected: no output.
+
+Open the configurations for review:
+
+```
+open -a "Visual Studio Code" new-dev-pipelines/
+```
+
+## **4. Verify the downstream pipeline**
+
+On your **Non-LMA Logstash EC2 server**, execute:
+
+```
+LS_IP="172.25.183.56"
+```
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/beats-filebeat-output?pretty"
+```
+
+Also check available disk space and memory before adding four more pipelines:
+
+```
+df -h
+free -h
+```
+
+## **5. Overall deployment progress**
+
+| Batch    | Pipelines | Status                 |
+| -------- | --------- | ---------------------- |
+| Batch 1  | 3         | Completed              |
+| Batch 2  | 5         | Completed              |
+| Batch 3  | 5         | Completed              |
+| Batch 4  | 5         | Completed              |
+| Batch 5  | 3         | Completed              |
+| Batch 6  | 2         | Completed              |
+| Batch 7  | 1         | Completed              |
+| Batch 8A | 1         | Completed              |
+| Batch 8B | 4         | Next                   |
+| Batch 8C | 2         | On hold – Fleet assets |
+| Batch 9  | 2         | Pending                |
+
+Non-LMA pipeline count
+
+Original
+
+# **58**
+
+Current
+
+# **59**
+
+After Batch 8B
+
+# **63**
+
+25 pipeline additions or updates successfully deployed and startup/reload validated so far.
+
+**For now, share the output of Step 3.** We can then prepare the `generate_batch8b_requests.pl` script using the original production pipeline metadata and reviewed Non-LMA configurations.
+
+Keep Batch 8C and Batch 9 on hold. Also, close the Com-LMA Dev Tools browser tab to avoid another accidental production update.
+
+Once all remaining pipelines are reviewed and deployed, we will take the final Logstash pipeline snapshot and update the startup object library, as Chris suggested.
