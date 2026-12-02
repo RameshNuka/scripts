@@ -1,0 +1,199 @@
+The **Batch 8A request generation is successful**. Your screenshots confirm that the production Elasticsearch endpoints have been replaced with the Non-LMA endpoint and the Dev Tools request has been generated.
+
+| Validation                                  | Status  |
+| ------------------------------------------- | ------- |
+| Seven new pipeline configurations extracted | Passed  |
+| Non-LMA hostname correction                 | Passed  |
+| Production hostname reference check         | Passed  |
+| DEV username configuration                  | Passed  |
+| Perl script syntax                          | Passed  |
+| Batch 8A request generation                 | Passed  |
+| Pipeline settings review                    | Pending |
+| Data stream compatibility                   | Pending |
+| Batch 8A deployment                         | Pending |
+
+Your screenshots also confirm the following data stream configurations:
+
+| Pipeline               | Dataset                 | Expected DEV data stream         |
+| ---------------------- | ----------------------- | -------------------------------- |
+| EKS control plane logs | `kubernetes.audit_logs` | `logs-kubernetes.audit_logs-dev` |
+| GuardDuty logs         | `aws.guardduty`         | `logs-aws.guardduty-dev`         |
+
+Both pipelines dynamically derive the namespace from `[Stage]`, with `default` as the fallback. We should retain this logic.
+
+## **1. Review the generated Batch 8A request**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+```
+
+```
+cat devtools-recovery-batch8a/sqs-common-integration-output.txt
+```
+
+To extract only the pipeline settings without displaying the entire configuration:
+
+```
+perl -MJSON::PP -0777 -ne '
+s/\A[^\n]*\n//;
+my $d = decode_json($_);
+print JSON::PP->new->pretty->encode($d->{pipeline_settings});
+' devtools-recovery-batch8a/sqs-common-integration-output.txt
+```
+
+Compare these settings with the existing Non-LMA Filebeat output pipeline:
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+print JSON::PP->new->pretty->encode(
+$d->{"beats-filebeat-output"}{pipeline_settings});
+' non-lma-dev-latest-fixed.json
+```
+
+Check the following parameters:
+
+| Setting                | Validation required              |
+| ---------------------- | -------------------------------- |
+| `pipeline.workers`     | Suitable for DEV resources       |
+| `pipeline.batch.size`  | Consistent with DEV requirements |
+| `pipeline.batch.delay` | Suitable for DEV                 |
+| `queue.type`           | Follow existing DEV standards    |
+| `queue.max_bytes`      | Sufficient local disk capacity   |
+
+We should not automatically inherit production resource settings without checking them.
+
+## **2. Validate data stream templates**
+
+Execute the following APIs in **Non-LMA Kibana Dev Tools**.
+
+### **EKS audit logs**
+
+```
+GET /_index_template/*kubernetes.audit_logs*?filter_path=index_templates.name,index_templates.index_template.index_patterns,index_templates.index_template.data_stream
+```
+
+### **GuardDuty logs**
+
+```
+GET /_index_template/*aws.guardduty*?filter_path=index_templates.name,index_templates.index_template.index_patterns,index_templates.index_template.data_stream
+```
+
+### **Check existing data streams**
+
+```
+GET /_data_stream/logs-kubernetes.audit_logs-*,logs-aws.guardduty-*
+```
+
+If the data streams do not exist, that is not necessarily an issue. They can be created when the first event arrives, provided suitable data stream templates and permissions exist.
+
+You can also simulate the template resolution without creating any indices:
+
+```
+POST /_index_template/_simulate_index/logs-kubernetes.audit_logs-dev
+```
+
+```
+POST /_index_template/_simulate_index/logs-aws.guardduty-dev
+```
+
+A matching data-stream-enabled template is required for data stream creation. Also check any default or final ingest pipeline configured by the resolved template.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+**Do not manually create any templates or data streams at this stage.**
+
+## **3. Deploy Batch 8A**
+
+Once the pipeline settings and prerequisites are confirmed, and the post-Batch 7 snapshot is verified, open the generated request:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch8a/sqs-common-integration-output.txt
+```
+
+Copy the entire generated request into **Non-LMA Kibana Dev Tools** and execute it.
+
+Expected response: HTTP `200` or `201`.
+
+Verify the stored pipeline:
+
+```
+GET /_logstash/pipeline/sqs-common-integration-output
+```
+
+## **4. Validate on the Logstash EC2 server**
+
+Your current Non-LMA Logstash server IP is `172.25.183.56`.
+
+Execute:
+
+```
+LS_IP="172.25.183.56"
+```
+
+Check overall health:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Check whether the new pipeline is running:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/sqs-common-integration-output?pretty"
+```
+
+Check Logstash logs:
+
+```
+grep -i 'sqs-common-integration-output' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+Check for recent errors:
+
+```
+tail -200 /var/log/logstash/logstash-plain.log | grep -iE 'ERROR|FATAL'
+```
+
+Since this is a newly created pipeline rather than an existing pipeline update, the reload success counter may remain zero. The important validation is that the new pipeline is running and its Elasticsearch output has initialised successfully.
+
+## **5. Expected pipeline count after Batch 8A**
+
+Current DEV
+
+# **58**
+
+After Batch 8A
+
+# **59**
+
+After Batch 8B
+
+# **65**
+
+Projected centrally managed pipeline counts, assuming no other additions or deletions.
+
+## **6. Remaining deployment sequence**
+
+| Batch | Pipeline                         | Status        |
+| ----- | -------------------------------- | ------------- |
+| 1–7   | 24 existing pipelines            | Completed     |
+| 8A    | `sqs-common-integration-output`  | Request ready |
+| 8B    | `beats-cds-logs`                 | Pending       |
+| 8B    | `beats-power-bi`                 | Pending       |
+| 8B    | `sqs-aws-eks-control-plane-logs` | Pending       |
+| 8B    | `sqs-aws-fsx`                    | Pending       |
+| 8B    | `sqs-aws-glue-logs`              | Pending       |
+| 8B    | `sqs-aws-guardduty-logs`         | Pending       |
+| 9     | `beats-filebeat`                 | Pending       |
+| 9     | `sqs-input`                      | Pending       |
+
+**For now, share the output of Steps 1 and 2.** The request generation has passed, but the production-derived pipeline settings and DEV integration templates have not yet been verified.
+
+Keep `beats-s3-output`, its dependent routing changes and `beats-squid-logs` on hold. There is no need to restart Logstash or rebuild the environment.
