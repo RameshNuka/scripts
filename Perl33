@@ -1,0 +1,106 @@
+Now that you have exported `non-lma-dev-post-recovery-batch5.json`, we can proceed with Phase 6 of LMA-3785 — manual filter synchronisation.
+
+You do not need to repeat the comparison or redeploy the 21 pipelines already completed.
+
+### 1\. Current status
+
+| Activity                              | Status                 |
+| ------------------------------------- | ---------------------- |
+| Latest Com-LMA and Non-LMA comparison | Completed              |
+| Recovery Batches 1–5                  | 21 pipelines completed |
+| Successful pipeline reloads           | 21                     |
+| Failed reloads                        | 0                      |
+| Post-recovery JSON export             | Completed              |
+| Intermediate checkpoint snapshot      | Confirm verification   |
+| Manual filter synchronisation         | Next                   |
+
+The following two pipelines were flagged as `MANUAL_BLOCK_COUNT` by your `sync_filters.pl` script:
+
+* `beats-elastic-agent`
+
+* `sqs-aws-rds-metrics`
+
+The number of filter blocks differs between Com-LMA and Non-LMA. Following Chris's recommendation, we should copy all the Com-LMA filter blocks into these two pipelines while preserving the existing Non-LMA input, output and environment-specific settings.
+
+### 2\. Verify the checkpoint snapshot
+
+Before proceeding, execute this in Non-LMA Kibana Dev Tools:
+
+```json
+GET /_snapshot/s3_repo_logstash_pipelines/non-lma-logstash-checkpoint-lma-3785-2026-12-01?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.shards,snapshots.feature_states
+```
+
+Confirm `SUCCESS`, `.logstash` and zero failed shards. If you already verified this, continue to the next step.
+
+### 3\. Prepare Phase 6 working folders
+
+Execute on your Mac terminal:
+
+```bash
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p manual-filter-pipelines
+mkdir -p devtools-recovery-batch6
+```
+
+Copy the existing Non-LMA configurations into the new working folder.
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    cp -n "sync-results/dev-current/$pipeline.conf" \
+    "manual-filter-pipelines/$pipeline.conf"
+done
+```
+
+Validate:
+
+```bash
+ls -lrt manual-filter-pipelines/
+```
+
+Expected:
+
+```text
+beats-elastic-agent.conf
+sqs-aws-rds-metrics.conf
+```
+
+These are working copies. Your original exported configurations and previously updated pipelines will remain untouched.
+
+### 4\. Check the number of filter blocks
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+
+    echo "PROD:"
+    grep -nE '^[[:space:]]*filter[[:space:]]*\{' "sync-results/prod-current/$pipeline.conf"
+
+    echo "DEV:"
+    grep -nE '^[[:space:]]*filter[[:space:]]*\{' "manual-filter-pipelines/$pipeline.conf"
+done
+```
+
+This will show the apparent filter block locations in both environments. It is a text check, not a full Logstash syntax parser.
+
+### 5\. Compare and update using VS Code
+
+Set your VS Code executable path:
+
+```bash
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+```
+
+### Pipeline 1 — beats-elastic-agent
+
+```bash
+"$VSCODE" --diff \
+"sync-results/prod-current/beats-elastic-agent.conf" \
+"manual-filter-pipelines/beats-elastic-agent.conf"
+```
+
+LEFT — Com-LMA
+
+PROD reference
+
+input \\
