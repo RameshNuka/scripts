@@ -1,0 +1,149 @@
+The JSON conversion issue is now resolved, and both **Recovery Batch 6 deployment requests have been generated successfully**.
+
+## **1. Validation results**
+
+Com-LMA JSON validated — 61 pipelines
+
+Non-LMA JSON validated — 58 pipelines
+
+Both required pipelines available in the export
+
+Perl script syntax validated
+
+Correct Non-LMA username configured
+
+Both Dev Tools requests generated
+
+No matching PROD hostnames, S3 output references or placeholder usernames
+
+The two generated files are:
+
+```
+devtools-recovery-batch6/
+├── beats-elastic-agent.txt
+└── sqs-aws-rds-metrics.txt
+```
+
+You can now proceed with the final review and Batch 6 deployment.
+
+## **2. Open the Batch 6 requests**
+
+Execute on your **Mac terminal**:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch6/
+```
+
+Before deployment, confirm your checkpoint snapshot is successful and review the current live definitions in Non-LMA Kibana:
+
+```
+GET /_logstash/pipeline/beats-elastic-agent
+
+GET /_logstash/pipeline/sqs-aws-rds-metrics
+```
+
+Ensure the existing input, output and pipeline settings match your exported baseline. The PUT API replaces the entire existing pipeline definition.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API docs (v8)+1
+
+
+
+## **3. Deploy Batch 6**
+
+Copy and execute each generated PUT request individually in **Non-LMA Kibana Dev Tools only**.
+
+**Batch 6 deployment checklist**
+
+0/2 completed
+
+beats-elastic-agent
+
+sqs-aws-rds-metrics
+
+Confirm a successful HTTP response and pipeline reload before proceeding to the next pipeline.
+
+## **4. Validate on the Logstash EC2 server**
+
+Connect through AWS Session Manager to your Non-LMA Logstash instance.
+
+Set the Logstash IP, assuming it has not changed since yesterday:
+
+```
+LS_IP="172.25.183.56"
+```
+
+Check the overall reload status:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected result, provided Logstash has not restarted and there have been no unrelated reloads:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 23
+}
+```
+
+### **Validate both pipelines individually**
+
+```
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 6 '"reloads"'
+done
+```
+
+Expected for each pipeline:
+
+```
+"failures": 0,
+"successes": 1,
+"last_error": null,
+"last_failure_timestamp": null
+```
+
+Confirm that `last_success_timestamp` corresponds to today's deployment, 2 December 2026.
+
+### **Check Logstash errors**
+
+```
+grep -iE '\[(ERROR|FATAL)[[:space:]]*\]' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+Review any new errors following deployment.
+
+## **5. Overall pipeline synchronisation progress**
+
+Filter synchronisation candidates
+
+# **21 / 27**
+
+**77.8%**
+
+21 completed
+
+2 prepared
+
+4 remaining
+
+| Activity                               | Count | Status               |
+| -------------------------------------- | ----- | -------------------- |
+| Recovery Batches 1–5                   | 21    | Completed            |
+| Recovery Batch 6                       | 2     | Ready for deployment |
+| AWS WAF correction                     | 1     | Next                 |
+| Missing pipelines, excluding S3 output | 7     | Pending              |
+| Filebeat and SQS routing               | 2     | Pending              |
+| S3 output and dependencies             | —     | On hold              |
+| Squid pipeline                         | 1     | On hold              |
+| Final snapshot                         | —     | Pending              |
+| Startup object library update          | —     | Pending              |
+
+**Proceed with Batch 6 deployment now**, subject to the final configuration review. After successful reload validation, we can move to Batch 7 — `sqs-aws-waf`.
+
+No EC2 rebuild or Logstash restart is required. Successful reloads confirm configuration loading, but functional event processing and the retained second RDS filter still need validation.
