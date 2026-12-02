@@ -1,0 +1,144 @@
+**Batch 10B request generation is successful.** Both files have been generated using the latest post-Batch 10A Non-LMA configuration.
+
+| Validation                        | Result               |
+| --------------------------------- | -------------------- |
+| Perl script syntax                | Passed               |
+| Source JSON                       | Batch 10A fixed JSON |
+| Production hostname check         | No matches           |
+| `beats-s3-output` reference check | No matches           |
+| `beats-filebeat.txt`              | Generated            |
+| `sqs-input.txt`                   | Generated            |
+| Total requests                    | 2                    |
+| Deployment                        | Pending              |
+
+The visible differences in the screenshot are consistent with the intended routing additions and indentation changes. However, the complete diff is not visible, so perform the final review before deployment.
+
+## **Step 1 – Final routing validation**
+
+Run on your Mac terminal:
+
+```
+for pipeline in beats-filebeat sqs-input; do
+    echo "===== $pipeline ====="
+    diff -u \
+    "batch10b-current-dev/$pipeline.conf" \
+    "batch10b-routing-pipelines/$pipeline.conf"
+done
+```
+
+Confirm that only the following routing conditions have been added, apart from harmless formatting changes:
+
+| Upstream pipeline | New destination   |
+| ----------------- | ----------------- |
+| beats-filebeat    | beats-cds-logs    |
+| sqs-input         | sqs-aws-glue-logs |
+| sqs-input         | sqs-aws-fsx       |
+
+The existing filters, DEV-specific routes and input settings should remain unchanged.
+
+## **Step 2 – Validate downstream pipelines**
+
+Run on the **Non-LMA Logstash EC2 server**:
+
+```
+for pipeline in beats-cds-logs sqs-aws-glue-logs sqs-aws-fsx; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS \
+    "http://${LS_IP}:9600/_node/pipelines/${pipeline}?pretty"
+done
+```
+
+Confirm all three destination pipelines are loaded before updating their upstream routing.
+
+## **Step 3 – Open the generated requests**
+
+On your Mac:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch10b/
+```
+
+Before deployment, run the following in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /
+```
+
+Confirm the cluster name and UUID belong to your personal DEV environment. Also check that the current live configurations have not changed since your Batch 10A export:
+
+```
+GET /_logstash/pipeline/beats-filebeat,sqs-input
+```
+
+**Do not execute any PUT requests in Com-LMA.**
+
+Deploy the generated requests individually in this order:
+
+| Order | File                 |
+| ----- | -------------------- |
+| 1     | `sqs-input.txt`      |
+| 2     | `beats-filebeat.txt` |
+
+Expected API response: `200 OK`.
+
+## **Step 4 – Validate Logstash after deployment**
+
+Run on the EC2 server:
+
+```
+for pipeline in sqs-input beats-filebeat; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS \
+    "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" \
+    | grep -A 6 '"reloads"'
+done
+```
+
+Expected for both pipelines:
+
+```
+"failures": 0,
+"last_failure_timestamp": null,
+"last_error": null
+```
+
+Confirm that the success counter has increased and the last successful reload timestamp corresponds to the new deployment.
+
+Check overall Logstash status:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Check recent errors:
+
+```
+awk '$0 >= "[2026-12-02T18:33:00" && $0 ~ /\[(ERROR|FATAL)[[:space:]]*\]/' \
+/var/log/logstash/logstash-plain.log
+```
+
+## **Step 5 – Expected status after Batch 10B**
+
+| Activity                 | Expected status           |
+| ------------------------ | ------------------------- |
+| Total Non-LMA pipelines  | 65                        |
+| CDS routing              | Enabled                   |
+| Power BI routing         | Retained                  |
+| AWS Glue routing         | Enabled                   |
+| AWS FSx routing          | Enabled                   |
+| EKS pipeline             | Deployed; routing pending |
+| GuardDuty pipeline       | Deployed; routing pending |
+| PROD S3 output           | Excluded                  |
+| Existing Non-LMA filters | Unchanged                 |
+| End-to-end ingestion     | Requires validation       |
+
+Once deployment and reload validation are successful, export the latest pipelines as:
+
+```
+non-lma-dev-post-recovery-batch10b.json
+```
+
+Then we can proceed with the final comparison, ingestion validation, snapshot creation and startup object library update as requested by Chris.
+
+**No Logstash restart or Jenkins environment rebuild is required if both pipelines reload successfully.**
