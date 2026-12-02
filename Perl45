@@ -1,0 +1,113 @@
+The **Batch 8A pipeline settings are correct**. They match your existing Non-LMA `beats-filebeat-output` pipeline settings exactly.
+
+| Pipeline setting          | Batch 8A  | Existing DEV |
+| ------------------------- | --------- | ------------ |
+| `pipeline.workers`        | 4         | 4            |
+| `pipeline.batch.size`     | 1000      | 1000         |
+| `pipeline.batch.delay`    | 50        | 50           |
+| `queue.type`              | persisted | persisted    |
+| `queue.max_bytes`         | 1gb       | 1gb          |
+| `queue.checkpoint.writes` | 1024      | 1024         |
+
+No changes are required to these settings, assuming sufficient disk and memory capacity for the additional pipeline.
+
+## **1. Why are you getting a 404?**
+
+The 404 response indicates that the dataset-specific index template names you searched for were not found.
+
+Your second screenshot also confirms that neither of the requested data streams currently exists:
+
+```
+{
+  "data_streams": []
+}
+```
+
+However, Elasticsearch may still have a generic `logs-*-*` data stream template that matches these datasets.
+
+**We should check the effective template before creating anything manually or changing the Logstash configuration.**
+
+## **2. Check the default logs template**
+
+Run these APIs in **Non-LMA Kibana Dev Tools**.
+
+```
+GET /_index_template/logs
+```
+
+Also list all composable index templates:
+
+```
+GET /_index_template?filter_path=index_templates.name,index_templates.index_template.index_patterns,index_templates.index_template.data_stream,index_templates.index_template.priority
+```
+
+Elasticsearch 8.19 provides a built-in logs template matching `logs-*-*`, unless it has been disabled or overridden.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **3. Simulate the data stream template**
+
+Run these two APIs separately.
+
+**EKS control plane logs:**
+
+```
+POST /_index_template/_simulate_index/logs-kubernetes.audit_logs-dev
+```
+
+**GuardDuty logs:**
+
+```
+POST /_index_template/_simulate_index/logs-aws.guardduty-dev
+```
+
+These APIs do not create any indices or data streams.
+
+| Response                   | Meaning                                              |
+| -------------------------- | ---------------------------------------------------- |
+| 200 with resolved template | Matching template available; check its configuration |
+| Empty template response    | No matching template may be available                |
+| 404                        | Investigate the error details                        |
+| 403                        | Insufficient permissions                             |
+
+## **4. Check the templates in Com-LMA PROD**
+
+Since our objective is to synchronise Non-LMA with Com-LMA, check whether production has dedicated templates for these datasets.
+
+Run the following **read-only APIs in Com-LMA**:
+
+```
+GET /_data_stream/logs-kubernetes.audit_logs-*,logs-aws.guardduty-*?filter_path=data_streams.name,data_streams.template,data_streams.ilm_policy
+```
+
+```
+GET /_index_template/*kubernetes.audit_logs*
+```
+
+```
+GET /_index_template/*aws.guardduty*
+```
+
+If production has dedicated integration templates, we should review their mappings, component templates, lifecycle settings and ingest pipeline dependencies before enabling ingestion in DEV.
+
+## **5. Can we deploy Batch 8A now?**
+
+**Yes, you can deploy the common integration output pipeline itself**, provided the post-Batch 7 backup is complete and sufficient resources are available. However, do not enable the upstream routing until the data stream prerequisites are validated.
+
+| Activity                             | Decision                          |
+| ------------------------------------ | --------------------------------- |
+| Batch 8A pipeline settings           | Passed                            |
+| Batch 8A Elasticsearch configuration | Passed                            |
+| Deploy Batch 8A                      | Can proceed conditionally         |
+| Data stream template validation      | Pending                           |
+| Batch 8B                             | Pending                           |
+| Batch 9 routing changes              | Hold until dependencies are ready |
+| Manually create index templates      | Not yet required                  |
+
+The absence of existing data streams does not prevent the Logstash pipeline from starting, but it could affect indexing when events arrive.
+
+**My recommendation:** Run the two simulation APIs in Step 3 and the read-only production checks in Step 4 first. Do not change `data_stream => true` or create any templates yet.
