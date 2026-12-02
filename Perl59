@@ -1,0 +1,275 @@
+Your validation has passed. Both remaining SQS pipeline configurations are ready for **Batch 10A deployment preparation**.
+
+## **1. Validation results**
+
+| Validation                     | EKS control plane       | GuardDuty            |
+| ------------------------------ | ----------------------- | -------------------- |
+| Pipeline input address         | Correct                 | Correct              |
+| Data stream type               | `logs`                  | `logs`               |
+| Dataset                        | `kubernetes.audit_logs` | `aws.guardduty`      |
+| Namespace                      | Dynamic from `Stage`    | Dynamic from `Stage` |
+| Default namespace              | `default`               | `default`            |
+| Common integration output      | Correct                 | Correct              |
+| Production hostname references | None detected           | None detected        |
+| S3 output dependency           | None detected           | None detected        |
+
+The EKS pipeline also has a route to `beats-filebeat-output`, which is already available in Non-LMA.
+
+**No filter modifications are required.** We will retain the complete Com-LMA filters as instructed by Chris.
+
+The missing Kubernetes and AWS integration assets remain a limitation for functional ingestion validation, but do not prevent us from preparing and deploying the Logstash configurations.
+
+## **2. Generate Batch 10A Dev Tools requests**
+
+Execute the following on your **Mac terminal**. This creates a separate generator for the two new pipelines using the production JSON export for metadata and pipeline settings.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p devtools-recovery-batch10a
+
+cat > generate_batch10a_requests.pl <<'PERL'
+use strict;
+use warnings;
+use JSON::PP;
+use POSIX qw(strftime);
+
+my $source = "com-lma-prod-latest-fixed.json";
+my $dev_source = "non-lma-dev-post-recovery-batch9-fixed.json";
+my $conf_dir = "new-dev-pipelines";
+my $out_dir = "devtools-recovery-batch10a";
+
+my $username = $ENV{DEV_USER}
+    or die "DEV_USER is not set\n";
+
+die "Replace placeholder username\n"
+    if $username eq "your-dev-username";
+
+my @pipelines = qw(
+    sqs-aws-eks-control-plane-logs
+    sqs-aws-guardduty-logs
+);
+
+sub read_file {
+    my ($file) = @_;
+    open my $fh, "<:raw", $file
+        or die "Cannot open $file: $!\n";
+    local $/;
+    my $content = <$fh>;
+    close $fh;
+    return $content;
+}
+
+my $json = JSON::PP->new->utf8->pretty->canonical;
+
+my $prod = $json->decode(read_file($source));
+my $dev = $json->decode(read_file($dev_source));
+
+for my $id (@pipelines) {
+
+    die "Pipeline missing in PROD: $id\n"
+        unless ref($prod->{$id}) eq "HASH";
+
+    die "Pipeline already exists in DEV: $id\n"
+        if exists $dev->{$id};
+
+    my %body = %{ $prod->{$id} };
+
+    my $config = read_file("$conf_dir/$id.conf");
+
+    utf8::decode($config)
+        or die "Invalid UTF-8 configuration: $id\n";
+
+    die "Unexpected production reference: $id\n"
+        if $config =~ /elastic\.lm\.com\.|beats-s3-output|your-dev-username/i;
+
+    $body{pipeline} = $config;
+    $body{username} = $username;
+
+    $body{last_modified} =
+        strftime("%Y-%m-%dT%H:%M:%S", gmtime)
+        . ".000Z";
+
+    my $file = "$out_dir/$id.txt";
+
+    open my $out, ">:raw", $file
+        or die "Cannot create $file: $!\n";
+
+    print $out "PUT /_logstash/pipeline/$id\n";
+    print $out $json->encode(\%body);
+
+    close $out;
+
+    print "GENERATED: $file\n";
+}
+
+print "\nTotal requests generated: ",
+    scalar(@pipelines), "\n";
+
+print "Review required before deployment.\n";
+PERL
+```
+
+This follows the Elasticsearch 8.19 centrally managed Logstash pipeline API.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API docs (v8)+1
+
+
+
+## **3. Execute the generator**
+
+```
+echo "$DEV_USER"
+
+perl -c generate_batch10a_requests.pl
+
+perl generate_batch10a_requests.pl
+
+ls -lrt devtools-recovery-batch10a/
+```
+
+Expected output:
+
+```
+generate_batch10a_requests.pl syntax OK
+
+GENERATED: devtools-recovery-batch10a/sqs-aws-eks-control-plane-logs.txt
+GENERATED: devtools-recovery-batch10a/sqs-aws-guardduty-logs.txt
+
+Total requests generated: 2
+Review required before deployment.
+```
+
+## **4. Final pre-deployment validation**
+
+Confirm the configurations are identical to the production versions:
+
+```
+for pipeline in sqs-aws-eks-control-plane-logs sqs-aws-guardduty-logs; do
+    echo "===== $pipeline ====="
+    diff -u \
+    "sync-results/prod-current/$pipeline.conf" \
+    "new-dev-pipelines/$pipeline.conf"
+done
+```
+
+Expected: No differences.
+
+Check the generated requests for production references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' \
+devtools-recovery-batch10a/*.txt
+```
+
+Expected: No output.
+
+Open the generated requests:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch10a/
+```
+
+Review the copied `pipeline_settings`, particularly workers and persistent queue capacity, before deployment.
+
+## **5. Deploy in Non-LMA DEV**
+
+**Close your Com-LMA Kibana tab first**, considering the earlier accidental production update.
+
+In Non-LMA Dev Tools, confirm the cluster identity:
+
+```
+GET /
+```
+
+Confirm that the two pipeline IDs do not already exist:
+
+```
+GET /_logstash/pipeline/sqs-aws-eks-control-plane-logs
+
+GET /_logstash/pipeline/sqs-aws-guardduty-logs
+```
+
+Then execute the generated PUT requests individually in the following order:
+
+| Order | Request file                         |
+| ----- | ------------------------------------ |
+| 1     | `sqs-aws-eks-control-plane-logs.txt` |
+| 2     | `sqs-aws-guardduty-logs.txt`         |
+
+Expected: HTTP `200 OK`.
+
+## **6. Validate on the AWS Logstash EC2 instance**
+
+```
+sudo su -
+
+LS_IP="172.25.183.56"
+```
+
+Check both newly created pipelines:
+
+```
+for pipeline in sqs-aws-eks-control-plane-logs sqs-aws-guardduty-logs; do
+    echo "===== $pipeline ====="
+    curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" | grep -A 7 '"reloads"'
+done
+```
+
+Check pipeline startup messages:
+
+```
+grep -E 'Pipeline started|Pipelines running' \
+/var/log/logstash/logstash-plain.log | tail -10
+```
+
+Check overall health:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+For newly created pipelines, the reload success counter may remain zero. The important checks are that both pipelines are running, no startup failures are reported and Logstash remains green.
+
+## **7. Expected status after Batch 10A**
+
+Before deployment
+
+# **63**
+
+After deployment
+
+# **65**
+
+Missing pipelines
+
+# **1**
+
+Expected production pipeline coverage
+
+# **60 / 61**
+
+**98.4%**
+
+Existing pipeline updates
+
+**27**
+
+New pipelines created
+
+**7**
+
+DEV-only pipelines retained
+
+**5**
+
+Remaining missing pipeline
+
+`beats-s3-output`
+
+**Proceed with Batch 10A only for now.** Do not update `sqs-input` routing yet. We will address that separately in Batch 10B after validating both destination pipelines.
+
+The missing integration assets mean that successful pipeline startup alone cannot be treated as successful end-to-end ingestion. No integration installation, environment rebuild or manual Logstash restart is needed at this stage.
