@@ -1,0 +1,176 @@
+The screenshots confirm an important difference between **Com-LMA (PROD)** and **Non-LMA (DEV)** regarding Elasticsearch integration templates.
+
+Both simulations in Non-LMA returned `200 OK`, but DEV appears to be using the generic logs template rather than the dedicated integration templates configured in PROD.
+
+## **1. Validation results**
+
+| Component                      | Com-LMA PROD | Non-LMA DEV                |
+| ------------------------------ | ------------ | -------------------------- |
+| Generic logs template          | Available    | Matching settings returned |
+| Kubernetes audit logs template | Available    | Missing                    |
+| AWS GuardDuty template         | Available    | Missing                    |
+| Kubernetes audit data streams  | Available    | Not created                |
+| GuardDuty data streams         | Available    | Not created                |
+| ILM policy referenced          | `logs`       | `logs`                     |
+| Template simulation            | —            | Passed                     |
+
+Your production screenshots confirm that both dedicated templates are **Fleet-managed integration templates**.
+
+| Index template               | Integration package |
+| ---------------------------- | ------------------- |
+| `logs-kubernetes.audit_logs` | Kubernetes          |
+| `logs-aws.guardduty`         | AWS                 |
+
+Production already has these data streams:
+
+- `logs-aws.guardduty-com`
+- `logs-kubernetes.audit_logs-dev`
+- `logs-kubernetes.audit_logs-ppe`
+- `logs-kubernetes.audit_logs-tst`
+
+This means that simply synchronising the Logstash pipelines will not achieve complete integration parity between the two environments.
+
+## **2. Can we proceed with Batch 8A?**
+
+**Yes. Proceed with Batch 8A only**, assuming the post-Batch 7 snapshot has been completed.
+
+There is no need to modify the generated configuration for `sqs-common-integration-output`.
+
+Keep the following settings:
+
+```
+ecs_compatibility => v8
+data_stream => true
+```
+
+Retain the Non-LMA hostname, existing credential variables and TLS configuration.
+
+## **3. Deployment sequence for Batch 8**
+
+I suggest splitting the remaining pipelines into three groups based on their dependencies.
+
+**Batch 8A — Common output**
+
+`sqs-common-integration-output`
+
+Ready for deployment
+
+**Batch 8B — Existing Filebeat output**
+
+- `beats-cds-logs`
+- `beats-power-bi`
+- `sqs-aws-fsx`
+- `sqs-aws-glue-logs`
+
+Review and deploy after Batch 8A
+
+**Batch 8C — Integration-dependent pipelines**
+
+- `sqs-aws-eks-control-plane-logs`
+- `sqs-aws-guardduty-logs`
+
+Hold until integration dependencies are resolved
+
+**Batch 9 — Upstream routing**
+
+`beats-filebeat` and `sqs-input`
+
+Deploy after the required downstream pipelines are available.
+
+## **4. Deploy Batch 8A now**
+
+On your Mac:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+open -a "Visual Studio Code" devtools-recovery-batch8a/
+```
+
+Copy the generated `sqs-common-integration-output.txt` request into Non-LMA Kibana Dev Tools and execute it.
+
+Validate:
+
+```
+GET /_logstash/pipeline/sqs-common-integration-output
+```
+
+On your Logstash EC2 instance:
+
+```
+LS_IP="172.25.183.56"
+```
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/sqs-common-integration-output?pretty"
+```
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+```
+grep -i 'sqs-common-integration-output' /var/log/logstash/logstash-plain.log | tail -30
+```
+
+Check that the pipeline is running and its Elasticsearch output has connected successfully.
+
+## **5. How to resolve the missing integration templates**
+
+First, check the installed integration package versions in **Com-LMA and Non-LMA**.
+
+Run in Kibana Dev Tools:
+
+```
+GET kbn:/api/fleet/epm/packages/kubernetes
+```
+
+```
+GET kbn:/api/fleet/epm/packages/aws
+```
+
+Alternatively, navigate to **Kibana → Integrations → Installed integrations**.
+
+Elastic supports installing integration assets separately without enrolling a new Elastic Agent. However, Fleet integration assets are designed for Elastic Agent event formats, so your existing Logstash-generated events must be tested against the integration mappings and ingest pipelines.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+I would confirm the existing approach with Chris before installing these packages, particularly because our ticket is primarily focused on Logstash pipeline synchronisation.
+
+You can send him this message:
+
+Hi Chris, while synchronising the new Logstash pipelines, I identified that the Kubernetes audit logs and AWS GuardDuty Fleet-managed index templates are available in Com-LMA but missing in Non-LMA.
+
+The generic logs template is available in Non-LMA, but the dedicated integration assets are not present. Should I install the corresponding integration assets in Non-LMA as part of this ticket, or keep these two pipelines on hold until the integration dependencies are addressed separately?
+
+## **6. Current LMA-3785 progress**
+
+# **24 / 27**
+
+## **89%**
+
+Existing pipelines requiring filter changes — deployment/reload progress
+
+Existing pipelines updated
+
+**24**
+
+Existing pipelines remaining/on hold
+
+**3**
+
+New pipelines identified
+
+**8**
+
+Existing DEV-only pipelines retained
+
+**5**
+
+The 24 completed updates reflect deployment and reload validation, not full end-to-end ingestion testing.
+
+**For now, deploy Batch 8A and share the Logstash validation output. Do not manually create any index templates, ingest pipelines or data streams, and do not make any changes in Com-LMA.**
