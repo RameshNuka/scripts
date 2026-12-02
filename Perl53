@@ -1,0 +1,181 @@
+The Batch 9 configuration checks have passed successfully. Your screenshot confirms that the complete production filter blocks have been copied while retaining the original Non-LMA inputs and outputs.
+
+## **1. Validation status**
+
+| Validation                               | Result                 |
+| ---------------------------------------- | ---------------------- |
+| `beats-filebeat` – 1 filter, 2 outputs   | Passed                 |
+| `beats-squid-logs` – 3 filters, 1 output | Passed                 |
+| `sqs-input` – 1 filter, 1 output         | Passed                 |
+| DEV input comparison                     | No differences         |
+| DEV output comparison                    | No differences         |
+| PROD filter comparison                   | No differences         |
+| Unwanted production references           | None detected          |
+| Batch 9 generator configuration          | Requires source update |
+
+We have followed Chris's approach without modifying individual production filter rules.
+
+## **2. Update the JSON source**
+
+I can see your generator is still referencing:
+
+```
+my $source = "non-lma-dev-post-recovery-batch5-fixed.json";
+```
+
+We should use the latest post-Batch 8B export instead.
+
+First, check whether you have already saved it:
+
+```
+ls -lrt *batch8*.json
+```
+
+If not, execute the following in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /_logstash/pipeline
+```
+
+Save the response as:
+
+```
+non-lma-dev-post-recovery-batch8b.json
+```
+
+## **3. Validate the JSON file**
+
+If the exported JSON is already valid, execute:
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+die "Invalid export\n" unless ref($d) eq "HASH";
+print "Total pipelines: ", scalar(keys %$d), "\n";
+print "JSON validation: SUCCESS\n";
+' non-lma-dev-post-recovery-batch8b.json
+```
+
+Expected result:
+
+```
+Total pipelines: 63
+JSON validation: SUCCESS
+```
+
+If you encounter the same JSON formatting issue as Batch 6, use the previously successful JSON conversion script on the new export, preserving your existing files.
+
+## **4. Verify the live configurations against the baseline**
+
+Before generating the requests, confirm that these three pipeline configurations have not changed since the original export.
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+for my $id (qw(beats-filebeat beats-squid-logs sqs-input)) {
+    open my $fh, "<", "sync-results/dev-current/$id.conf"
+        or die "Cannot open $id.conf: $!";
+    my $old = do { local $/; <$fh> };
+    close $fh;
+
+    my $live = $d->{$id}{pipeline};
+    die "Missing pipeline: $id\n" unless defined $live;
+
+    print "$id : ",
+        ($old eq $live ? "MATCHED" : "REVIEW_REQUIRED"),
+        "\n";
+}
+' non-lma-dev-post-recovery-batch8b.json
+```
+
+All three should show `MATCHED`. If any differ, review before proceeding.
+
+## **5. Generate Batch 9 requests**
+
+Assuming your latest JSON file is valid, update the source:
+
+```
+perl -pi.bak -e 's/non-lma-dev-post-recovery-batch5-fixed\.json/non-lma-dev-post-recovery-batch8b.json/' generate_batch9_requests.pl
+```
+
+If you used the JSON conversion script, reference the corrected `-fixed.json` file instead.
+
+Now execute:
+
+```
+echo "$DEV_USER"
+
+perl -c generate_batch9_requests.pl
+
+perl generate_batch9_requests.pl
+
+ls -lrt devtools-recovery-batch9/
+```
+
+Expected output:
+
+```
+GENERATED: devtools-recovery-batch9/beats-filebeat.txt
+GENERATED: devtools-recovery-batch9/beats-squid-logs.txt
+GENERATED: devtools-recovery-batch9/sqs-input.txt
+
+Total requests generated: 3
+Review required before deployment.
+```
+
+## **6. Recommended deployment sequence**
+
+| Order | Pipeline           | Risk                                  |
+| ----- | ------------------ | ------------------------------------- |
+| 1     | `beats-squid-logs` | Lower – application-specific pipeline |
+| 2     | `beats-filebeat`   | Higher – shared routing pipeline      |
+| 3     | `sqs-input`        | Higher – shared SQS routing pipeline  |
+
+Before deploying the last two, verify that the copied filters still populate the fields required by the existing DEV routing conditions.
+
+## **7. Overall progress**
+
+Existing pipeline filter synchronisation
+
+# **24 / 27**
+
+**89%**
+
+Existing pipelines updated
+
+24
+
+New pipelines created
+
+5
+
+Running Non-LMA pipelines
+
+63
+
+Batch 9 configurations prepared
+
+3
+
+Batch 9 deployment
+
+Pending
+
+EKS and GuardDuty
+
+On hold
+
+S3 output pipeline
+
+On hold
+
+Final snapshot
+
+Pending
+
+Startup object library update
+
+Pending
+
+**For now, generate the three Batch 9 requests using the latest DEV JSON.** The static configuration checks have passed, but runtime routing and ingestion validation are still pending. No Logstash restart or environment rebuild is required at this stage.
