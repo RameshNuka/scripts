@@ -1,0 +1,141 @@
+Worked for 1m 9s
+
+Your screenshot confirms why these two pipelines were classified as `MANUAL_BLOCK_COUNT`. Both working copies have been created successfully.
+
+### 1\. Filter block comparison
+
+| Pipeline            | Com-LMA (PROD) | Non-LMA (DEV) | Required action                                                  |
+| ------------------- | -------------- | ------------- | ---------------------------------------------------------------- |
+| beats-elastic-agent | 4              | 3             | Replace all 3 DEV filter blocks with 4 PROD filter blocks        |
+| sqs-aws-rds-metrics | 1              | 2             | Replace both DEV filter blocks with the single PROD filter block |
+
+These are the apparent filter block counts from your grep output.
+
+As Chris suggested, we should synchronise the complete filter blocks rather than individual changes, while retaining Non-LMA inputs and outputs.
+
+### 2\. Check the input, filter and output boundaries
+
+Execute on your Mac terminal:
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+
+    echo "PROD:"
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "sync-results/prod-current/$pipeline.conf"
+
+    echo "DEV:"
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "manual-filter-pipelines/$pipeline.conf"
+done
+```
+
+This will help identify where the filter sections start and where the output sections begin.
+
+### 3\. Update beats-elastic-agent
+
+Open the side-by-side comparison:
+
+```bash
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+"$VSCODE" --diff "sync-results/prod-current/beats-elastic-agent.conf" "manual-filter-pipelines/beats-elastic-agent.conf"
+```
+
+LEFT — Com-LMA
+
+Production reference
+
+Input — PROD
+
+Filter block 1
+
+Filter block 2
+
+Filter block 3
+
+Filter block 4
+
+Output — PROD
+
+RIGHT — Non-LMA
+
+Editable working copy
+
+Input — Retain
+
+Filter block 1
+
+Filter block 2
+
+Filter block 3
+
+Output — Retain
+
+Copy all four PROD filter blocks to DEV, replacing the existing three.
+
+Preserve the filter execution order and save the right-hand file using Cmd + S.
+
+### 4\. Update sqs-aws-rds-metrics
+
+```bash
+"$VSCODE" --diff "sync-results/prod-current/sqs-aws-rds-metrics.conf" "manual-filter-pipelines/sqs-aws-rds-metrics.conf"
+```
+
+LEFT — Com-LMA
+
+Input — PROD
+
+Filter block 1
+
+Output — PROD
+
+RIGHT — Non-LMA
+
+Input — Retain
+
+Filter block 1
+
+Filter block 2
+
+Output — Retain
+
+Replace both DEV filter blocks with the complete PROD filter block.
+
+Check whether the additional DEV filter contains any Non-LMA-specific processing before removing it.
+
+### 5\. Validate after saving both files
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "manual-filter-pipelines/$pipeline.conf"
+done
+```
+
+Expected filter block counts after synchronisation:
+
+| Pipeline            | Expected count |
+| ------------------- | -------------- |
+| beats-elastic-agent | 4              |
+| sqs-aws-rds-metrics | 1              |
+
+### 6\. Check environment-specific differences
+
+```bash
+for pipeline in beats-elastic-agent sqs-aws-rds-metrics; do
+    echo "===== $pipeline ====="
+
+    diff -u "sync-results/dev-current/$pipeline.conf" "manual-filter-pipelines/$pipeline.conf" | grep -E '^[+-].*(send_to|address|hosts|bucket|queue|dictionary_path|patterns_dir|Stage|role_arn|account|pipeline[[:space:]]*=>)'
+done
+```
+
+Also run:
+
+```bash
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' manual-filter-pipelines/*.conf
+```
+
+Do not deploy yet. Complete the filter replacement and share the output of Steps 5 and 6. We can then prepare the Batch 6 deployment requests using the existing Non-LMA pipeline settings.
+
+The actual filter boundaries and environment-specific logic cannot be fully verified from this screenshot alone. Make sure you preserve all existing DEV input and output blocks and confirm the working copies against the latest live configurations before deployment.
