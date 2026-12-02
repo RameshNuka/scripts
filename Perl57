@@ -1,0 +1,131 @@
+**Intermediate snapshot created and verified successfully.** Your Non-LMA Logstash pipeline changes through Batch 9 are now backed up in the S3 snapshot repository.
+
+## **Snapshot successful**
+
+LMA-3785 · Non-LMA DEV · 2 December 2026
+
+Repository
+
+**s3_repo_logstash_pipelines**
+
+Snapshot name
+
+non-lma-lma-3785-post-batch9-2026-12-02
+
+Total shards
+
+# **1**
+
+Successful
+
+# **1**
+
+Failed
+
+# **0**
+
+System index
+
+`.logstash`
+
+Feature state
+
+`logstash_management`
+
+HTTP response
+
+200 OK
+
+There is no need to restore this snapshot now. Keep it as a recovery point. A successful snapshot confirms the backup was created, although a restore test has not been performed.
+
+## **1. Current LMA-3785 status**
+
+| Activity                      | Status     |
+| ----------------------------- | ---------- |
+| Recovery Batch 1–9            | Completed  |
+| Existing pipelines updated    | 27         |
+| New pipelines created         | 5          |
+| Total Non-LMA pipelines       | 63         |
+| Post-Batch 9 JSON export      | Completed  |
+| Intermediate snapshot         | Successful |
+| Remaining missing pipelines   | 3          |
+| Final snapshot                | Pending    |
+| Startup object library update | Pending    |
+
+## **2. Proceed with Batch 10**
+
+We now need to resolve the remaining three pipelines.
+
+| Pipeline                         | Dependency                                      |
+| -------------------------------- | ----------------------------------------------- |
+| `sqs-aws-eks-control-plane-logs` | Kubernetes integration assets and SQS routing   |
+| `sqs-aws-guardduty-logs`         | AWS integration assets and SQS routing          |
+| `beats-s3-output`                | Non-LMA S3 bucket, IAM and routing requirements |
+
+The common integration output pipeline has already been deployed successfully in Batch 8A.
+
+Target integration routing. EKS also has a separate Filebeat output route, which is not shown here.
+
+## **3. Check the integration packages**
+
+From your earlier screenshots, Com-LMA has Fleet-managed templates for Kubernetes audit logs and GuardDuty, whereas Non-LMA only resolved the generic logs template.
+
+We should check the installed integration packages before deploying the remaining pipelines. The generic logs template does not guarantee equivalent integration mappings and ingest processing.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+In **Non-LMA Kibana**, navigate to:
+
+**Management → Integrations → Installed integrations**
+
+Search for:
+
+- Kubernetes
+- AWS
+
+Check whether these integrations are installed and their respective versions.
+
+Perform the same read-only check in Com-LMA to establish the reference versions. Do not install or modify anything in Com-LMA.
+
+## **4. Check the remaining pipeline configurations**
+
+Execute on your Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+for pipeline in sqs-aws-eks-control-plane-logs sqs-aws-guardduty-logs beats-s3-output; do
+    echo "===== $pipeline ====="
+    grep -nE 'address|send_to|hosts|bucket|queue|role_arn|Stage|data_stream|pipeline[[:space:]]*=>' "sync-results/prod-current/$pipeline.conf"
+done
+```
+
+Also check the current Non-LMA routing:
+
+```
+grep -nE 'sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|beats-s3-output' batch9-filter-pipelines/*.conf
+```
+
+We previously excluded these destinations from the Non-LMA routing because their destination pipelines were not available.
+
+## **5. Recommended deployment plan**
+
+| Batch | Activity                                                   |
+| ----- | ---------------------------------------------------------- |
+| 10A   | Validate and prepare Kubernetes and AWS integration assets |
+| 10B   | Deploy EKS and GuardDuty Logstash pipelines                |
+| 10C   | Enable the corresponding routing in `sqs-input`            |
+| 11    | Resolve `beats-s3-output` requirement                      |
+| Final | Configuration comparison and functional validation         |
+| Final | Create final snapshot                                      |
+| Final | Update startup object library                              |
+
+We will continue following Chris's approach: retain complete production filter blocks and adapt only the necessary environment-specific configurations and routing.
+
+**For now, complete Steps 3 and 4 and share the screenshots.** We should not deploy the remaining pipelines until their integration dependencies are confirmed.
+
+Your existing 63 pipelines are backed up, and there is no need to rebuild or restart the environment.
