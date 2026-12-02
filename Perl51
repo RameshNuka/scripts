@@ -1,0 +1,105 @@
+Your screenshot confirms that **seven pipelines are currently classified as&#x20;**`ON_HOLD` in the original comparison report.
+
+## **1. Decide which pipelines require changes**
+
+Following Chris's recommendation to synchronise complete filter blocks and retain environment-specific outputs:
+
+| Pipeline                  | Comparison result | Action            |
+| ------------------------- | ----------------- | ----------------- |
+| `beats-auditbeat-output`  | FILTER_MATCHED    | No change         |
+| `beats-packetbeat-output` | FILTER_MATCHED    | No change         |
+| `beats-winlogbeat-output` | FILTER_MATCHED    | No change         |
+| `beats-s3-output`         | MISSING_IN_DEV    | Keep on hold      |
+| `beats-filebeat`          | FILTER_CHANGED    | Copy PROD filters |
+| `beats-squid-logs`        | FILTER_CHANGED    | Copy PROD filters |
+| `sqs-input`               | FILTER_CHANGED    | Copy PROD filters |
+
+Therefore, **Batch 9 will contain three pipelines**, subject to dependency validation.
+
+## **2. Check the filter block structure**
+
+Execute on your Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p batch9-filter-pipelines
+mkdir -p devtools-recovery-batch9
+```
+
+Copy and paste the following:
+
+```
+for pipeline in beats-filebeat beats-squid-logs sqs-input; do
+    echo "===== $pipeline ====="
+    echo "PROD:"
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "sync-results/prod-current/$pipeline.conf"
+    echo "DEV:"
+    grep -nE '^[[:space:]]*(input|filter|output)[[:space:]]*\{' "sync-results/dev-current/$pipeline.conf"
+    echo ""
+done
+```
+
+This will identify whether the pipelines have single or multiple filter blocks, similar to what we checked for `beats-elastic-agent` and `sqs-aws-rds-metrics` in Batch 6.
+
+## **3. Check the production filter dependencies**
+
+```
+for pipeline in beats-filebeat beats-squid-logs sqs-input; do
+    echo "===== $pipeline ====="
+    grep -niE 'elastic\.lm\.com\.|beats-s3-output|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|dictionary_path|patterns_dir|role_arn|Stage' "sync-results/prod-current/$pipeline.conf"
+    echo ""
+done
+```
+
+We are not modifying individual filter rules. This check is only to identify dependencies and environment-specific exceptions before copying the complete filter blocks.
+
+## **4. Current progress**
+
+Original Non-LMA pipelines
+
+# **58**
+
+Current running pipelines
+
+# **63**
+
+**Batches 1–7**
+
+24 existing pipelines updated
+
+Completed
+
+**Batch 8A–8B**
+
+5 new pipelines created
+
+Completed
+
+**Batch 9**
+
+3 existing pipeline filter updates
+
+Next
+
+**Batch 8C**
+
+EKS and GuardDuty
+
+On hold
+
+**S3 output pipeline**
+
+Environment-specific dependency
+
+On hold
+
+**Final snapshot and startup object library**
+
+Pending
+
+**Execute Steps 2 and 3 and share the output.** We can then generate `generate_batch9_requests.pl` using complete production filter blocks while preserving Non-LMA inputs, outputs and pipeline settings.
+
+We also need to confirm the latest DEV export before generating requests. The current comparison report is from the earlier baseline, and successful pipeline startup does not yet confirm end-to-end data ingestion.
+
+No deployment or Logstash restart is required at this stage.
