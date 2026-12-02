@@ -1,0 +1,278 @@
+Your screenshot confirms that the **missing square bracket in&#x20;**`sqs-aws-waf`**&#x20;is still present in both Com-LMA and Non-LMA configurations**.
+
+We can now prepare Recovery Batch 7, following Chris's recommendation to transfer the complete production filter block while retaining the Non-LMA input and output configurations.
+
+## **1. AWS WAF comparison results**
+
+| Configuration                     | Com-LMA  | Non-LMA  |
+| --------------------------------- | -------- | -------- |
+| Input block starts                | Line 1   | Line 1   |
+| Filter block starts               | Line 7   | Line 7   |
+| Output block starts               | Line 100 | Line 102 |
+| Number of filter blocks           | 1        | 1        |
+| Incorrect country field reference | Present  | Present  |
+
+**Incorrect configuration — line 65:**
+
+```
+rename => [ "country", "[client][geo]country_iso_code]" ]
+```
+
+**Correct configuration:**
+
+```
+rename => [ "country", "[client][geo][country_iso_code]" ]
+```
+
+Line 75 contains a separate mapping to `[geo][country_iso_code]`. Leave that unchanged for now, as it is not part of the reported bracket correction.
+
+## **2. Prepare Batch 7 configuration**
+
+Execute on your **Mac terminal**:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p batch7-filter-pipelines
+
+mkdir -p devtools-recovery-batch7
+```
+
+### **Step 2.1 — Transfer the complete production filter**
+
+Based on the block boundaries confirmed in your screenshot, execute:
+
+```
+(
+    set -e
+
+    PROD="sync-results/prod-current/sqs-aws-waf.conf"
+    DEV="sync-results/dev-current/sqs-aws-waf.conf"
+    TARGET="batch7-filter-pipelines/sqs-aws-waf.conf"
+
+    grep -q '^filter[[:space:]]*{' <(sed -n '7p' "$PROD")
+    grep -q '^output[[:space:]]*{' <(sed -n '100p' "$PROD")
+    grep -q '^filter[[:space:]]*{' <(sed -n '7p' "$DEV")
+    grep -q '^output[[:space:]]*{' <(sed -n '102p' "$DEV")
+
+    {
+        sed -n '1,6p' "$DEV"
+        sed -n '7,99p' "$PROD"
+        sed -n '102,$p' "$DEV"
+    } > "$TARGET"
+
+    echo "WAF filter candidate generated"
+)
+```
+
+This will create the following configuration:
+
+Complete Com-LMA filter replacement with Non-LMA input and output preservation.
+
+### **Step 2.2 — Correct the missing bracket**
+
+```
+perl -pi.bak -e 's/\[client\]\[geo\]country_iso_code\]/[client][geo][country_iso_code]/g' batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+Validate the correction:
+
+```
+grep -nE 'clientIp|country_iso_code|country' batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+You should now see:
+
+```
+rename => [ "clientIp", "[client][ip]" ]
+rename => [ "country", "[client][geo][country_iso_code]" ]
+rename => [ "[httpRequest][clientIp]", "[client][ip]" ]
+rename => [ "[httpRequest][country]", "[geo][country_iso_code]" ]
+```
+
+## **3. Validate the updated configuration**
+
+Compare against the original Non-LMA configuration:
+
+```
+diff -u \
+sync-results/dev-current/sqs-aws-waf.conf \
+batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+Compare against Com-LMA:
+
+```
+diff -u \
+sync-results/prod-current/sqs-aws-waf.conf \
+batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+In the second comparison, the filter should match Com-LMA apart from the country field correction.
+
+Check for unwanted references:
+
+```
+grep -niE 'elastic\.lm\.com\.|beats-s3-output|your-dev-username' batch7-filter-pipelines/*.conf
+```
+
+Expected: No output.
+
+For a side-by-side visual review:
+
+```
+VSCODE="/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
+
+"$VSCODE" --diff \
+sync-results/prod-current/sqs-aws-waf.conf \
+batch7-filter-pipelines/sqs-aws-waf.conf
+```
+
+## **4. Generate Batch 7 Dev Tools request**
+
+You can reuse the successful Batch 6 Perl script instead of creating another script from scratch.
+
+```
+cp generate_batch6_requests.pl generate_batch7_requests.pl
+```
+
+Update the configuration folder, destination folder and pipeline list:
+
+```
+perl -0777 -pi -e '
+s/manual-filter-pipelines/batch7-filter-pipelines/g;
+s/devtools-recovery-batch6/devtools-recovery-batch7/g;
+s/my \@pipelines = qw\(.*?\);/my \@pipelines = qw(sqs-aws-waf);/s;
+' generate_batch7_requests.pl
+```
+
+Validate:
+
+```
+grep -nE 'my \$(source|conf_dir|out_dir)|my @pipelines' generate_batch7_requests.pl
+```
+
+Expected:
+
+```
+my $source = "non-lma-dev-post-recovery-batch5-fixed.json";
+my $conf_dir = "batch7-filter-pipelines";
+my $out_dir = "devtools-recovery-batch7";
+my @pipelines = qw(sqs-aws-waf);
+```
+
+We can reuse the Batch 5 fixed JSON for WAF metadata and pipeline settings **provided the live WAF definition has not changed since that export**.
+
+Execute:
+
+```
+echo "$DEV_USER"
+
+perl -c generate_batch7_requests.pl
+
+perl generate_batch7_requests.pl
+
+ls -lrt devtools-recovery-batch7/
+```
+
+Expected:
+
+```
+generate_batch7_requests.pl syntax OK
+
+GENERATED: devtools-recovery-batch7/sqs-aws-waf.txt
+
+Total requests generated: 1
+Review required before deployment.
+```
+
+## **5. Deploy Batch 7 in Non-LMA**
+
+First, check the current live WAF definition in Non-LMA Kibana Dev Tools:
+
+```
+GET /_logstash/pipeline/sqs-aws-waf
+```
+
+Confirm it matches your exported baseline, including its pipeline settings. Also confirm there is a successful recent rollback snapshot.
+
+Open the generated request:
+
+```
+open -a "Visual Studio Code" devtools-recovery-batch7/
+```
+
+Copy the PUT request from `sqs-aws-waf.txt` and execute it in **Non-LMA Kibana Dev Tools only**.
+
+Do not make any changes in Com-LMA production.
+
+## **6. Post-deployment validation**
+
+Execute on your **Non-LMA Logstash EC2 server**:
+
+```
+LS_IP="172.25.183.56"
+```
+
+Check overall reload statistics:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected, assuming no service restart or unrelated reloads:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0,
+  "successes": 3
+}
+```
+
+Validate the WAF pipeline individually:
+
+```
+curl --noproxy "$LS_IP" -fsS "http://${LS_IP}:9600/_node/stats/pipelines/sqs-aws-waf?pretty" | grep -A 6 '"reloads"'
+```
+
+Expected:
+
+```
+"failures": 0,
+"successes": 1,
+"last_error": null,
+"last_failure_timestamp": null
+```
+
+Check for recent errors, excluding this morning's startup failures:
+
+```
+awk '$0 >= "[2026-12-02T12:45:00" && $0 ~ /\[(ERROR|FATAL)[[:space:]]*\]/' /var/log/logstash/logstash-plain.log
+```
+
+## **7. Overall LMA-3785 progress**
+
+Progress after successful Batch 7 deployment
+
+# **24 / 27**
+
+**88.9%**
+
+23 validated · 1 being prepared · 3 remaining filter changes
+
+| Activity                        | Count | Status           |
+| ------------------------------- | ----- | ---------------- |
+| Recovery Batches 1–5            | 21    | Completed        |
+| Batch 6 — Elastic Agent and RDS | 2     | Completed        |
+| Batch 7 — AWS WAF               | 1     | Ready to prepare |
+| New pipelines                   | 7     | Pending          |
+| Filebeat and SQS parent routing | 2     | Pending          |
+| S3 output and dependencies      | —     | On hold          |
+| Squid pipeline                  | 1     | On hold          |
+| Final snapshot                  | —     | Pending          |
+| Startup object library update   | —     | Pending          |
+
+**Recommendation:** Complete Batch 7 and take an interim checkpoint snapshot of the 24 updated pipelines before proceeding with the new pipelines and parent routing changes.
+
+The preparation commands use the block boundaries from your screenshot; I have not inspected the complete WAF source configuration. Successful reload validation must still be followed by functional testing of WAF events and the corrected country field mapping.
