@@ -1,0 +1,242 @@
+Understood. Based on Chris's direction, we should change our final validation approach for **LMA-3785**.
+
+The objective is not to make Non-LMA an exact replica of COM-LMA in terms of data ingestion, filters, infrastructure capacity or runtime traffic. The objective is to make the required Logstash pipelines available as part of a reusable **Non-LMA DEV build**, so individual developers can create their own environments and enable the data sources required for their testing.
+
+## **1. Revised scope**
+
+| Activity                                   | Required?                                                                         |
+| ------------------------------------------ | --------------------------------------------------------------------------------- |
+| Synchronise required Logstash pipelines    | Yes                                                                               |
+| Preserve Non-LMA Elasticsearch endpoints   | Yes                                                                               |
+| Validate pipeline startup                  | Yes                                                                               |
+| Validate pipeline-to-pipeline dependencies | Yes                                                                               |
+| Compare filters again                      | No                                                                                |
+| Match PROD worker and batch settings       | No                                                                                |
+| Ensure all 65 pipelines receive data       | No                                                                                |
+| Enable every data source                   | No                                                                                |
+| Install every PROD integration             | Not for configuration deployment; required where functional testing depends on it |
+| Validate reusable DEV build configuration  | Yes                                                                               |
+| Create final backup and release tag        | Yes, subject to the existing build process                                        |
+
+The 52 pipelines without observed traffic are not a deployment failure. They can remain idle until their corresponding data sources are enabled.
+
+## **2. Current status based on our validation**
+
+| Validation                  | Result                     |
+| --------------------------- | -------------------------- |
+| COM-LMA pipeline count      | 61                         |
+| Non-LMA pipeline count      | 65                         |
+| Common pipelines            | 60                         |
+| DEV-specific pipelines      | 5                          |
+| Logstash status             | Green                      |
+| Pipeline reload failures    | 0                          |
+| Queued events               | 0                          |
+| Existing data ingestion     | Working                    |
+| Batch 10b JSON export       | Completed                  |
+| Batch 10b snapshot          | Completed                  |
+| Elasticsearch yellow status | Expected – single-node DEV |
+| Reusable DEV build tagging  | Pending                    |
+
+## **3. Target DEV build approach**
+
+**COM-LMA (PROD)**
+
+Full application pipeline reference
+
+# **61 pipelines**
+
+**Non-LMA reference DEV stack**
+
+# **65 pipelines**
+
+DEV endpoints, capacity settings and routing
+
+**Approved DEV build baseline**
+
+Versioned pipeline configuration / snapshot / build tag
+
+**Developer A**
+
+Individual DEV stackSelected data sources
+
+**Developer B**
+
+Individual DEV stackSelected data sources
+
+**Developer C**
+
+Individual DEV stackSelected data sources
+
+Each developer should receive the required pipeline configurations, but data ingestion can vary according to their development and testing requirements.
+
+## **4. Next activities – execute now**
+
+### **Step 1: Verify the central pipeline inventory**
+
+Run in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /_logstash/pipeline?filter_path=*.pipeline_metadata
+```
+
+Also validate the recently created pipelines:
+
+```
+GET /_logstash/pipeline/beats-cds-logs,beats-power-bi,sqs-aws-glue-logs,sqs-aws-fsx,sqs-aws-eks-control-plane-logs,sqs-aws-guardduty-logs,sqs-common-integration-output
+```
+
+All seven configurations should be available.
+
+### **Step 2: Check Logstash configuration for future DEV builds**
+
+Run on your Non-LMA Logstash EC2 server:
+
+```
+grep -A 10 'xpack.management.pipeline.id' \
+/etc/logstash/logstash.yml
+```
+
+```
+grep 'xpack.management.enabled' \
+/etc/logstash/logstash.yml
+```
+
+We need to establish whether the build uses wildcard-based pipeline registration or explicitly lists individual pipeline IDs.
+
+If wildcard registration is configured, new matching pipelines can be picked up automatically. If explicit IDs are configured, the DEV build configuration must include the newly added pipelines.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+### **Step 3: Validate runtime availability**
+
+Run on the same EC2 server:
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq '{
+  status: .status,
+  total_pipelines: (.pipelines | length),
+  queued_events: (
+    [.pipelines[] | (.queue.events_count // 0)] | add
+  ),
+  reload_failures: (
+    [.pipelines[] | (.reloads.failures // 0)] | add
+  )
+}'
+```
+
+Expected result based on your previous validation:
+
+```
+{
+  "status": "green",
+  "total_pipelines": 65,
+  "queued_events": 0,
+  "reload_failures": 0
+}
+```
+
+There is no need to generate test data for all pipelines.
+
+### **Step 4: Confirm the remaining exceptions**
+
+| Pipeline/dependency           | Proposed action                                                       |
+| ----------------------------- | --------------------------------------------------------------------- |
+| `beats-s3-output`             | Retain exclusion unless required for DEV                              |
+| `sqs-threat-intel-abuse-misp` | Document pre-existing missing destination                             |
+| `sqs-ip-list`                 | Document pre-existing missing destination                             |
+| EKS control plane             | Configuration deployed; routing and integration dependencies deferred |
+| AWS GuardDuty                 | Configuration deployed; routing and integration dependencies deferred |
+| Pipeline settings differences | Retain DEV-specific values                                            |
+| Filter differences            | No further comparison or modification                                 |
+
+The two missing SQS destinations still require agreement because, when the corresponding data sources are enabled, an unavailable downstream pipeline can block upstream processing.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+Do not remove those routes or create dummy pipelines without agreement.
+
+### **Step 5: Check the final snapshot**
+
+Run in Non-LMA Kibana:
+
+```
+GET /_cat/snapshots/s3_repo_logstash_pipelines?v&s=end_epoch:desc
+```
+
+Confirm the latest Batch 10b snapshot is successful.
+
+Your final validated JSON file is:
+
+```
+non-lma-dev-post-recovery-batch10b-fixed.json
+```
+
+This contains 65 pipeline configurations. Retain both the snapshot and JSON export as release evidence.
+
+### **Step 6: Identify the DEV build tagging process**
+
+This is now the **most important remaining implementation activity**.
+
+We need to identify how the existing DEV build automation retrieves the Logstash pipelines:
+
+- Elasticsearch snapshot restore.
+- Git repository and release tag.
+- Build automation or configuration management scripts.
+- Another shared configuration repository.
+
+If the DEV build scripts are maintained in Git, run the following from that repository:
+
+```
+git status --short
+git branch --show-current
+git tag --sort=-creatordate | head -20
+```
+
+Search the tracked build configuration:
+
+```
+git grep -n -i -E \
+'s3_repo_logstash_pipelines|logstash_management|xpack.management.pipeline.id|_logstash/pipeline'
+```
+
+These are read-only commands. Do not create a new Git tag yet. We have not established whether Git tagging or snapshot selection is the actual DEV build mechanism.
+
+Once identified, update the approved build baseline and validate one fresh individual DEV build before making it available to the wider team.
+
+## **5. Revised pending activities**
+
+### **Final release checklist**
+
+0/9
+
+Verify central pipeline inventory
+
+Verify Logstash pipeline registration
+
+Confirm final runtime health
+
+Document accepted dependencies and exceptions
+
+Verify Batch 10b snapshot
+
+Identify DEV build tagging mechanism
+
+Publish approved pipeline baseline
+
+Validate one fresh DEV build
+
+Update and close LMA-3785
+
+**For now, proceed with Steps 1, 2 and 3.** We can stop all filter comparison activities and concentrate on making the updated 65-pipeline configuration available to future individual DEV builds.
