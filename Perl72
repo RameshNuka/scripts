@@ -1,0 +1,230 @@
+Now that the daily startup is confirmed as normal and all **65 Logstash pipelines are running in Non-LMA DEV**, we should proceed with the final validation phase of LMA-3785.
+
+There is no need to deploy another batch at this stage.
+
+## **1. Remaining activities**
+
+| Activity                                  | Status                   |
+| ----------------------------------------- | ------------------------ |
+| Pipeline synchronisation – Batch 1 to 10B | Completed                |
+| Seven new pipelines created               | Completed                |
+| JSON export and snapshot                  | Completed                |
+| Logstash health and daily startup         | Passed                   |
+| Production reference scan                 | Passed – existing checks |
+| Review 28 configuration differences       | Pending                  |
+| Review 34 pipeline settings differences   | Pending                  |
+| Individual pipeline event flow validation | Pending                  |
+| EKS and GuardDuty integration dependency  | Deferred                 |
+| Final documentation and Jira closure      | Pending                  |
+
+We should review the remaining differences first, identify which are intentional environment-specific changes and then complete the runtime validation.
+
+**Do not overwrite DEV-specific configurations with PROD configurations.**
+
+## **2. Generate detailed configuration difference reports**
+
+You have already created these files:
+
+```
+final-validation/final-inventory.txt
+final-validation/final-pipeline-comparison.csv
+final-validation/config-differences.txt
+final-validation/settings-differences.txt
+```
+
+Now we need to identify the actual differences rather than just the pipeline names.
+
+### **Step 1 — Run on your local Mac terminal**
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+umask 077
+
+mkdir -p final-validation/prod-config
+mkdir -p final-validation/dev-config
+mkdir -p final-validation/config-diffs
+```
+
+### **Step 2 — Extract the latest PROD and DEV configurations**
+
+Use the latest Batch 10B fixed JSON export.
+
+```
+perl -MJSON::PP -e '
+sub load_json {
+    open my $fh, "<:raw", $_[0] or die $!;
+    local $/;
+    return decode_json(<$fh>);
+}
+
+my $prod = load_json($ARGV[0]);
+my $dev  = load_json($ARGV[1]);
+
+my $count = 0;
+
+for my $id (sort keys %$prod) {
+
+    next unless exists $dev->{$id};
+
+    next if $prod->{$id}{pipeline}
+        eq $dev->{$id}{pipeline};
+
+    open my $p, ">:encoding(UTF-8)",
+        "final-validation/prod-config/$id.conf"
+        or die $!;
+
+    print $p $prod->{$id}{pipeline};
+    close $p;
+
+    open my $d, ">:encoding(UTF-8)",
+        "final-validation/dev-config/$id.conf"
+        or die $!;
+
+    print $d $dev->{$id}{pipeline};
+    close $d;
+
+    print "EXTRACTED: $id\n";
+    $count++;
+}
+
+print "\nTotal different configurations: $count\n";
+' com-lma-prod-latest-fixed.json \
+non-lma-dev-post-recovery-batch10b-fixed.json
+```
+
+Expected:
+
+```
+Total different configurations: 28
+```
+
+### **Step 3 — Generate individual diff files**
+
+```
+while IFS= read -r pipeline; do
+
+    diff -u \
+    "final-validation/prod-config/$pipeline.conf" \
+    "final-validation/dev-config/$pipeline.conf" \
+    > "final-validation/config-diffs/$pipeline.diff"
+
+done < final-validation/config-differences.txt
+```
+
+Validate the files:
+
+```
+ls -lrt final-validation/config-diffs/
+
+ls final-validation/config-diffs/*.diff | wc -l
+```
+
+Expected: `28`
+
+Open all the differences in Visual Studio Code:
+
+```
+open -a "Visual Studio Code" final-validation/config-diffs/
+```
+
+## **3. Review the environment-specific differences**
+
+Run the following command to identify changes in hostnames, routing, credentials, stages and other environment-specific settings.
+
+```
+grep -nE '^[+-].*(hosts|send_to|address|Stage|bucket|queue|role_arn|account|user|password|dictionary_path|patterns_dir)' \
+final-validation/config-diffs/*.diff
+```
+
+Review locally and redact any credentials or sensitive values before sharing the output.
+
+We will classify the differences as follows:
+
+| Difference type                   | Required action                     |
+| --------------------------------- | ----------------------------------- |
+| DEV Elasticsearch hostname        | Retain                              |
+| DEV credentials and variables     | Retain                              |
+| DEV-specific input configuration  | Retain                              |
+| DEV-specific pipeline routing     | Retain                              |
+| PROD S3 output routing            | Keep excluded                       |
+| EKS and GuardDuty routing         | Keep deferred                       |
+| Formatting and indentation        | No action                           |
+| DEV-specific filter logic         | Review and retain where intentional |
+| Unexpected processing differences | Review individually                 |
+
+## **4. Review the 34 pipeline settings differences**
+
+Generate a report showing the actual PROD and DEV values for each different setting.
+
+```
+perl -MJSON::PP -e '
+sub load_json {
+    open my $fh, "<:raw", $_[0] or die $!;
+    local $/;
+    return decode_json(<$fh>);
+}
+
+my $prod = load_json($ARGV[0]);
+my $dev  = load_json($ARGV[1]);
+my $json = JSON::PP->new->canonical->allow_nonref;
+
+for my $id (sort keys %$prod) {
+
+    next unless exists $dev->{$id};
+
+    my $p = $prod->{$id}{pipeline_settings} || {};
+    my $d = $dev->{$id}{pipeline_settings} || {};
+
+    my %keys = map { $_ => 1 } (keys %$p, keys %$d);
+
+    for my $key (sort keys %keys) {
+
+        my $pv = exists $p->{$key}
+            ? $json->encode($p->{$key}) : "NOT_SET";
+
+        my $dv = exists $d->{$key}
+            ? $json->encode($d->{$key}) : "NOT_SET";
+
+        next if $pv eq $dv;
+
+        print "$id,$key,$pv,$dv\n";
+    }
+}
+' com-lma-prod-latest-fixed.json \
+non-lma-dev-post-recovery-batch10b-fixed.json \
+| tee final-validation/settings-detail.txt
+```
+
+We should expect differences potentially involving:
+
+- `pipeline.workers`
+- `pipeline.batch.size`
+- `pipeline.batch.delay`
+- `queue.type`
+- `queue.max_bytes`
+- `queue.checkpoint.writes`
+
+**Do not synchronise these settings automatically**, as PROD and DEV have different workload and resource requirements.
+
+## **5. Final execution plan**
+
+1. **Configuration differences review**
+
+   Classify all 28 configuration differences.
+2. **Pipeline settings review**
+
+   Document and retain justified DEV-specific settings.
+3. **Runtime validation**
+
+   Validate event counters, persistent queues, pipeline routing and Elasticsearch ingestion.
+4. **Document outstanding exceptions**
+
+   S3 output exclusion, five DEV-only pipelines, EKS and GuardDuty integration dependencies.
+5. **Final sign-off and Jira closure**
+
+   Prepare the evidence and completion summary for LMA-3785.
+
+**For now, execute Sections 2, 3 and 4 on your local Mac and share the output screenshots.** We can then classify the remaining differences individually and determine whether any further corrections are genuinely required.
+
+All these commands are local and read-only with respect to Elasticsearch and Logstash. They generate comparison reports without making any changes to Com-LMA PROD or Non-LMA DEV.
