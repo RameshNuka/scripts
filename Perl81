@@ -1,0 +1,42 @@
+You can provide the following update on **Jira LMA-3785 – COM-LMA to Non-LMA Logstash Pipeline Synchronisation**.
+
+**Progress Update – 03 December 2026**
+
+Completed the Logstash pipeline synchronisation from COM-LMA (PROD) to Non-LMA (DEV), including deployment and post-deployment validation through Batch 10B.
+
+**Activities completed:**
+
+- Compared PROD and DEV pipeline configurations, filters, routing and pipeline settings.
+- Deployed missing pipelines and updated applicable existing pipelines in Non-LMA.
+- Retained environment-specific Elasticsearch endpoints, routing and performance settings.
+- Validated Logstash runtime health, pipeline reloads and Elasticsearch data ingestion.
+- Completed pipeline configuration exports and Elasticsearch snapshot backups for rollback purposes.
+
+**Final validation results:**
+
+- PROD pipelines: 61
+- DEV pipelines: 65
+- Common pipelines: 60
+- Exact configuration matches: 32
+- Whitespace-only differences: 10
+- Remaining configuration differences: 18
+- Pipeline settings differences: 34, primarily related to workers, batch sizes and queue capacity.
+- Logstash status: Green
+- Pipeline reload failures: 0
+- Queued events at validation: 0
+- Data ingestion verified for active Beats sources.
+
+**Outstanding items and exceptions:**
+
+- `beats-s3-output` has not been replicated to DEV due to environment-specific dependencies.
+- Existing five DEV-only pipelines have been retained.
+- Two pre-existing unresolved routing dependencies (`sqs-threat-intel-abuse-misp` and `sqs-ip-list`) have been identified and retained pending review.
+- EKS control plane and GuardDuty Logstash pipelines have been deployed, but routing activation and full ingestion validation remain pending due to unavailable Kubernetes and AWS integration assets in DEV.
+- Functional validation of pipelines without incoming source traffic remains outstanding.
+
+**Next steps:**\
+Complete the consolidated validation documentation and review the outstanding exceptions and retained configuration differences with Chris before ticket closure.
+
+**Recommended Jira status:** In Review, if available; otherwise, keep it In Progress until Chris confirms the outstanding exceptions.
+
+The main synchronisation and deployment activities are complete. I would not mark the ticket Done yet, as full end-to-end validation and exception approval remain outstanding.
