@@ -1,0 +1,322 @@
+We can now proceed with the **final validation and closure activities for LMA-3785 – Com-LMA PROD to Non-LMA DEV Logstash pipeline synchronisation**.
+
+At this stage, I would not deploy another batch or modify any existing filters. We should retain the DEV-specific configurations, document the differences and collect the remaining evidence for Chris's review.
+
+## **1. Remaining activities**
+
+Pipeline synchronisation through Batch 10B
+
+JSON export and snapshot backup
+
+Final pipeline inventory comparison
+
+Logstash runtime and ingestion checks
+
+Configuration difference identification
+
+Pipeline settings difference identification
+
+Prepare final exception register
+
+Validate pipeline-to-pipeline dependencies
+
+Capture final runtime evidence
+
+Prepare Jira closure report for review
+
+## **2. Create the final exception register**
+
+**Execute on your local Mac terminal.**
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p final-validation
+
+umask 077
+```
+
+Create a CSV file documenting the remaining 18 configuration differences.
+
+```
+cat > final-validation/config-exceptions.csv <<'EOF'
+Pipeline,Difference,Recommendation
+beats-apm,Environment-specific Elasticsearch hostname,RETAIN_DEV
+beats-apm-server-logs,Monitoring cluster hostname,RETAIN_DEV
+beats-apm-server-otel-logs,Monitoring cluster hostname,RETAIN_DEV
+beats-auditbeat-output,Hostname and S3 output exclusion,RETAIN_DEV
+beats-elastic-agent,Hostname and Stage and namespace logic,REVIEW_RETAIN_DEV
+beats-filebeat,Environment-specific pipeline routing,RETAIN_DEV
+beats-filebeat-output,Environment-specific Elasticsearch hostname,RETAIN_DEV
+beats-metricbeat-output,Environment-specific output configuration,RETAIN_DEV
+beats-output-ingest-pipeline,Index naming and Squid processing,REVIEW_RETAIN_DEV
+beats-output-moncluster,Monitoring cluster routing differences,REVIEW_RETAIN_DEV
+beats-packetbeat-output,Hostname and S3 output exclusion,RETAIN_DEV
+beats-squid-logs,DEV-specific output routing,REVIEW_RETAIN_DEV
+beats-winlogbeat-output,Ingest pipeline routing and S3 exclusion,REVIEW_RETAIN_DEV
+sqs-aws-rds-metrics,Additional DEV memory calculation filter,REVIEW_RETAIN_DEV
+sqs-aws-waf,Environment-specific Stage condition,REVIEW_RETAIN_DEV
+sqs-common-integration-output,Environment-specific Elasticsearch hostname,RETAIN_DEV
+sqs-iacx-environment-tracking,Hostname and SSL configuration,RETAIN_DEV
+sqs-input,DEV-specific routing and deferred integration routes,RETAIN_DEV
+EOF
+```
+
+Validate the file:
+
+```
+wc -l final-validation/config-exceptions.csv
+
+column -s, -t final-validation/config-exceptions.csv
+```
+
+Expected line count: **19** (18 pipelines and one header).
+
+These are recommended dispositions for review, not yet formally approved exceptions.
+
+## **3. Document the pipeline settings differences**
+
+Create a summary of the 34 pipelines with different resource settings.
+
+```
+cat > final-validation/settings-summary.txt <<'EOF'
+LMA-3785 - Pipeline Settings Comparison
+
+Pipelines with different settings: 34
+
+Parameter differences:
+pipeline.workers: 32
+pipeline.batch.size: 13
+queue.max_bytes: 1
+
+Total parameter differences: 46
+
+Recommendation:
+Retain existing Non-LMA DEV pipeline settings.
+Do not replicate production resource settings
+without a specific capacity requirement.
+
+Detailed evidence:
+settings-detail.txt
+settings-differences.txt
+EOF
+```
+
+No deployment is required for these differences.
+
+## **4. Validate pipeline-to-pipeline dependencies**
+
+This is an important final check. We need to ensure that no DEV pipeline is sending events to an unavailable internal pipeline address.
+
+Run the following on your **local Mac terminal** against the final Batch 10B export.
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+my %addresses;
+my @routes;
+
+for my $id (sort keys %$d) {
+    my $config = $d->{$id}{pipeline};
+
+    $config =~ s/^\s*#.*$//mg;
+
+    while ($config =~ /\baddress\s*=>\s*"([^"]+)"/g) {
+        $addresses{$1} = $id;
+    }
+
+    while ($config =~ /\bsend_to\s*=>\s*"([^"]+)"/g) {
+        push @routes, [$id, $1];
+    }
+}
+
+my $missing = 0;
+
+for my $route (@routes) {
+    my ($source, $target) = @$route;
+
+    unless (exists $addresses{$target}) {
+        print "REVIEW_REQUIRED: $source -> $target\n";
+        $missing++;
+    }
+}
+
+print "\nTotal pipeline addresses: ",
+    scalar(keys %addresses), "\n";
+
+print "Total routes checked: ",
+    scalar(@routes), "\n";
+
+print "Unresolved routes: $missing\n";
+
+' non-lma-dev-post-recovery-batch10b-fixed.json \
+| tee final-validation/pipeline-dependency-check.txt
+```
+
+Ideally, the response should contain:
+
+```
+Unresolved routes: 0
+```
+
+This script checks literal, double-quoted addresses and routes. It is a preliminary dependency check, not a complete Logstash configuration parser or runtime connectivity test.
+
+If any unresolved routes are reported, review them before making changes.
+
+## **5. Document the outstanding exceptions**
+
+```
+cat > final-validation/outstanding-exceptions.txt <<'EOF'
+LMA-3785 - Outstanding Exceptions
+
+1. beats-s3-output
+   Not deployed in Non-LMA DEV.
+   Production S3 output routes excluded.
+   Recommendation: Retain exclusion.
+
+2. sqs-aws-eks-control-plane-logs
+   Pipeline deployed.
+   Upstream routing deferred.
+   Kubernetes integration unavailable in DEV.
+   End-to-end validation pending.
+
+3. sqs-aws-guardduty-logs
+   Pipeline deployed.
+   Upstream routing deferred.
+   AWS integration unavailable in DEV.
+   End-to-end validation pending.
+
+4. DEV-only pipelines retained:
+   beats-audit
+   beats-sre-logs
+   sqs-exchange-logs
+   sqs-non-lma-test
+   sqs-threat-intel
+
+5. Existing DEV-specific worker, batch size
+   and persistent queue settings retained.
+
+6. Pipelines without source traffic require
+   functional validation when traffic is available.
+EOF
+```
+
+## **6. Capture final Logstash runtime evidence**
+
+Execute on your **Non-LMA DEV EC2 Logstash server**, not your Mac.
+
+```
+LS_IP="172.25.183.56"
+
+systemctl is-active logstash
+```
+
+Then execute:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq '{
+  status: .status,
+  total_pipelines: (.pipelines | length),
+  pipelines_with_traffic: (
+    [.pipelines[] | select(.events.in > 0)] | length
+  ),
+  pipelines_without_traffic: (
+    [.pipelines[] | select(.events.in == 0)] | length
+  ),
+  total_queued_events: (
+    [.pipelines[] | (.queue.events_count // 0)] | add
+  ),
+  total_reload_failures: (
+    [.pipelines[] | (.reloads.failures // 0)] | add
+  )
+}'
+```
+
+Your previously captured results were:
+
+| Validation                         | Result |
+| ---------------------------------- | ------ |
+| Logstash status                    | Green  |
+| Running pipelines                  | 65     |
+| Pipelines with recorded traffic    | 13     |
+| Pipelines without recorded traffic | 52     |
+| Queued events                      | 0      |
+| Reload failures                    | 0      |
+
+The traffic counts may have changed since the previous check. These counters are cumulative for the relevant pipeline runtime, rather than a measure of current throughput.
+
+Also check for errors since the current service startup, excluding the earlier daily startup failure from the current runtime assessment:
+
+```
+START_TIME="$(systemctl show logstash \
+-p ActiveEnterTimestamp --value)"
+
+journalctl -u logstash \
+--since "$START_TIME" \
+--no-pager \
+| grep -Ei 'ERROR|FATAL|Could not index|Retrying'
+```
+
+## **7. Verify the final snapshot**
+
+Run in **Non-LMA DEV Kibana Dev Tools**:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/*batch10b*?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.shards,snapshots.feature_states,snapshots.failures
+```
+
+Verify that the intended Batch 10B snapshot contains:
+
+- State: `SUCCESS`
+- Index: `.logstash`
+- Feature state: `logstash_management`
+- Failed shards: `0`
+
+You have already created the snapshot, so there is no requirement to create another one if no configurations have changed.
+
+## **8. Final expected status**
+
+## **LMA-3785 synchronisation summary**
+
+Com-LMA PROD
+
+# **61**
+
+Pipeline definitions
+
+Non-LMA DEV
+
+# **65**
+
+Pipeline definitions
+
+Production pipelines available in DEV
+
+**60/61**
+
+98.36% pipeline inventory coverage — not functional equivalence.
+
+Exact configuration matches
+
+**32**
+
+Whitespace-only differences
+
+**10**
+
+Configuration exceptions
+
+**18**
+
+DEV-only pipelines retained
+
+**5**
+
+Production-only pipeline
+
+**1**
+
+**Proceed with Steps 2–7 now.** Particularly, share the output of Step 4 (pipeline dependency check). Once that is validated, we can prepare the final Jira closure update and technical handover documentation without making any unnecessary changes to Non-LMA or Com-LMA.
