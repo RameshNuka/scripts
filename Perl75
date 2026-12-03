@@ -1,0 +1,179 @@
+All four validation checks have returned satisfactory results. **Non-LMA DEV Logstash is operational after Batch 10B, and the checked Elasticsearch ingest pipeline dependencies are available.**
+
+## **1. Ingest pipeline validation**
+
+| Ingest pipeline                      | Response | Status    |
+| ------------------------------------ | -------- | --------- |
+| `filebeat-8.13.4-squid-log-pipeline` | 200 OK   | Available |
+| `winlogbeat-8.18.6-routing`          | 200 OK   | Available |
+| `winlogbeat-8.19.14-routing`         | 200 OK   | Available |
+
+No changes are required to these Elasticsearch ingest pipelines at this stage. Their existence is confirmed, although end-to-end processing of Squid and Winlogbeat events has not yet been demonstrated.
+
+## **2. Elasticsearch data ingestion validation**
+
+Documents with timestamps in the last 15 minutes
+
+# **14,063**
+
+auditbeat-dev-000001
+
+5,042
+
+metricbeat-dev-000001
+
+4,588
+
+packetbeat-non-000001
+
+2,992
+
+filebeat-non-000001
+
+823
+
+packetbeat-dev-000001
+
+453
+
+filebeat-dev-000001
+
+165
+
+This confirms recent data availability in Non-LMA Elasticsearch across Auditbeat, Metricbeat, Packetbeat and Filebeat indices.
+
+## **3. Logstash throughput validation**
+
+| Pipeline                     | Input EPS | Output EPS | Queued |
+| ---------------------------- | --------- | ---------- | ------ |
+| beats-elastic-agent          | 100.30    | 58.82      | 0      |
+| beats-metricbeat-output      | 58.76     | 58.76      | 0      |
+| beats-auditbeat              | 6.107     | 5.875      | 0      |
+| beats-auditbeat-output       | 5.881     | 5.881      | 0      |
+| beats-output-moncluster      | 4.102     | 4.102      | 0      |
+| beats-packetbeat-output      | 3.248     | 3.248      | 0      |
+| beats-output-ingest-pipeline | 0.4636    | 0.4636     | 0      |
+| beats-filebeat-fallback      | 0.3867    | 0.3867     | 0      |
+
+All displayed queues contain zero pending events at the time of the check. There is no visible queue backlog.
+
+The difference in Elastic Agent input and output throughput should be monitored, but it is not sufficient evidence of data loss because filters and sampling intervals can affect these counters.
+
+## **4. Overall LMA-3785 progress**
+
+Com-LMA PROD
+
+# **61**
+
+Pipelines
+
+Non-LMA DEV
+
+# **65**
+
+Pipelines
+
+Common pipelines
+
+# **60**
+
+PROD pipeline inventory coverage
+
+# **98.36%**
+
+60 of 61 PROD pipeline IDs available in DEV. This measures inventory coverage, not exact configuration equivalence.
+
+| Validation activity                        | Status                         |
+| ------------------------------------------ | ------------------------------ |
+| Pipeline synchronisation batches           | Completed                      |
+| JSON export and validation                 | Completed                      |
+| S3 snapshot backup                         | Completed                      |
+| Elasticsearch ingest pipeline availability | Passed                         |
+| Recent Elasticsearch data availability     | Passed                         |
+| Logstash runtime validation                | Passed initial checks          |
+| Persistent queue validation                | No visible backlog             |
+| 34 pipeline settings differences           | Reviewed – retain DEV settings |
+| 28 configuration differences               | Final classification required  |
+| AWS and Kubernetes integrations            | Pending                        |
+| EKS and GuardDuty routing                  | Deferred                       |
+| `beats-s3-output`                          | Excluded                       |
+| Newly added pipeline functional testing    | Pending source traffic         |
+
+## **5. What should we do next?**
+
+We should now prepare the final evidence and exception report rather than deploy additional pipelines.
+
+### **Step 1: Capture final Logstash runtime evidence**
+
+Run on the Non-LMA DEV EC2 instance:
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq '{
+  status: .status,
+  total_pipelines: (.pipelines | length),
+  pipelines_with_traffic: (
+    [.pipelines[] | select(.events.in > 0)] | length
+  ),
+  pipelines_without_traffic: (
+    [.pipelines[] | select(.events.in == 0)] | length
+  ),
+  total_queued_events: (
+    [.pipelines[] | (.queue.events_count // 0)] | add
+  ),
+  total_reload_failures: (
+    [.pipelines[] | (.reloads.failures // 0)] | add
+  )
+}'
+```
+
+This will provide consolidated evidence instead of capturing multiple screenshots for individual pipelines.
+
+### **Step 2: Capture final Elasticsearch health**
+
+Run in Non-LMA DEV Kibana:
+
+```
+GET /_cluster/health
+```
+
+```
+GET /_cat/indices/filebeat-*,metricbeat-*,auditbeat-*,packetbeat-*,winlogbeat-*?v&h=health,index,docs.count,store.size&s=index
+```
+
+### **Step 3: Identify formatting-only configuration differences**
+
+Run on your local Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+while IFS= read -r pipeline; do
+    diff -wB \
+    "final-validation/prod-config/$pipeline.conf" \
+    "final-validation/dev-config/$pipeline.conf" \
+    > /dev/null
+
+    case $? in
+        0) echo "$pipeline,WHITESPACE_ONLY" ;;
+        1) echo "$pipeline,CONFIG_DIFFERENCE" ;;
+        *) echo "$pipeline,COMPARISON_ERROR" ;;
+    esac
+
+done < final-validation/config-differences.txt \
+| tee final-validation/config-classification.txt
+```
+
+Then run:
+
+```
+cut -d, -f2 final-validation/config-classification.txt \
+| sort | uniq -c
+```
+
+This is a preliminary classification only; remaining functional differences should be reviewed individually.
+
+**Do not modify any filters, pipeline settings or routing at this stage.** Once these checks are complete, we can consolidate the final exception list and prepare the LMA-3785 Jira closure update, with the AWS/Kubernetes integration dependencies and pending functional testing explicitly documented.
