@@ -1,0 +1,244 @@
+The final comparison results are as expected. **All four consolidated validation steps have completed successfully**, and the Non-LMA DEV pipeline inventory is now aligned with the intended synchronisation scope for **LMA-3785**.
+
+## **1. Final validation results**
+
+PROD pipelines
+
+# **61**
+
+DEV pipelines
+
+# **65**
+
+Common pipelines
+
+# **60**
+
+Configuration comparison — 60 common pipelines
+
+**32 exact matches**
+
+53.33%
+
+**28 differences**
+
+46.67%
+
+Unwanted PROD reference scan
+
+0 matches
+
+The 28 configuration differences do not necessarily represent issues. We intentionally retained DEV-specific inputs, outputs, hostnames, routing and environment-specific settings. However, the remaining differences should be classified before ticket closure.
+
+## **2. Routing validation**
+
+Your fourth screenshot confirms the expected routing configuration.
+
+| Pipeline                         | Status                     |
+| -------------------------------- | -------------------------- |
+| `beats-cds-logs`                 | Enabled                    |
+| `beats-power-bi`                 | Enabled                    |
+| `sqs-aws-glue-logs`              | Enabled                    |
+| `sqs-aws-fsx`                    | Enabled                    |
+| `sqs-aws-eks-control-plane-logs` | Deployed, routing deferred |
+| `sqs-aws-guardduty-logs`         | Deployed, routing deferred |
+| `beats-s3-output`                | Excluded                   |
+
+All five DEV-only pipelines have also been retained.
+
+**Do not make any further pipeline changes at this stage.** We should now complete the final operational validation and document the remaining differences.
+
+## **3. Review the remaining configuration differences**
+
+Run from your **Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+awk -F, 'NR>1 && $2=="DIFFERENT" {print $1}' \
+final-validation/final-pipeline-comparison.csv \
+| tee final-validation/config-differences.txt
+```
+
+Identify pipelines with different pipeline settings:
+
+```
+awk -F, 'NR>1 && $3=="DIFFERENT" {print $1}' \
+final-validation/final-pipeline-comparison.csv \
+| tee final-validation/settings-differences.txt
+```
+
+Get the consolidated count:
+
+```
+wc -l final-validation/*differences.txt
+```
+
+We should retain legitimate DEV-specific differences rather than unnecessarily synchronising worker counts, batch sizes, queue settings or routing configurations with PROD.
+
+## **4. Final Logstash runtime validation**
+
+Run the following from the **Non-LMA DEV AWS EC2 Logstash instance**.
+
+### **4.1 Check service status**
+
+```
+systemctl is-active logstash
+
+LS_IP="172.25.183.56"
+```
+
+### **4.2 Check overall reload status**
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/reloads?pretty"
+```
+
+Expected:
+
+```
+"status": "green",
+"reloads": {
+  "failures": 0
+}
+```
+
+### **4.3 Check total running pipelines**
+
+If `jq` is available, run:
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/pipelines" \
+| jq '.pipelines | length'
+```
+
+Expected, assuming all centrally managed pipelines are configured to run on this instance:
+
+```
+65
+```
+
+### **4.4 Check event processing for the newly enabled pipelines**
+
+```
+for pipeline in beats-filebeat sqs-input \
+beats-cds-logs beats-power-bi \
+sqs-aws-glue-logs sqs-aws-fsx \
+beats-filebeat-output \
+sqs-common-integration-output; do
+
+    echo "===== $pipeline ====="
+
+    curl --noproxy "$LS_IP" -fsS \
+    "http://${LS_IP}:9600/_node/stats/pipelines/${pipeline}?pretty" \
+    | grep -A 6 '"events"'
+
+done
+```
+
+Run this twice a few minutes apart to check whether event counters are increasing for pipelines receiving traffic.
+
+Zero events may be expected for newly deployed pipelines if their source applications are not sending data.
+
+### **4.5 Check errors since Batch 10B deployment**
+
+```
+awk '$0 >= "[2026-12-02T18:33:00" && \
+$0 ~ /\[(ERROR|FATAL)[[:space:]]*\]/' \
+/var/log/logstash/logstash-plain.log
+```
+
+Expected: no output, assuming the relevant logs have not rotated.
+
+### **4.6 Check server resources**
+
+```
+df -h
+free -h
+uptime
+```
+
+## **5. Final Elasticsearch ingestion validation**
+
+Run only in **Non-LMA DEV Kibana Dev Tools**.
+
+```
+GET /_cluster/health
+```
+
+```
+GET /_cat/indices/filebeat*?v&s=index&h=health,index,docs.count,store.size
+```
+
+Check recently indexed events:
+
+```
+GET /filebeat-*/_search
+{
+  "size": 0,
+  "query": {
+    "range": {
+      "@timestamp": {
+        "gte": "now-15m"
+      }
+    }
+  },
+  "aggs": {
+    "events_by_stage": {
+      "terms": {
+        "field": "Stage.keyword",
+        "size": 20
+      }
+    }
+  }
+}
+```
+
+The aggregation assumes `Stage.keyword` exists in your mapping. Even if the aggregation is empty, check the total search hits for recent ingestion.
+
+## **6. LMA-3785 completion tracker**
+
+PROD and DEV pipeline inventory comparison
+
+Batch 1–10B deployments
+
+65 DEV pipeline configurations exported
+
+Five DEV-only pipelines retained
+
+Post-deployment JSON validation
+
+Post-deployment Elasticsearch snapshot
+
+New routing configuration verification
+
+Known unwanted PROD reference scan
+
+Review and classify 28 configuration differences
+
+Review pipeline settings differences
+
+Final Logstash runtime validation
+
+Final Elasticsearch ingestion validation
+
+Document excluded and deferred pipelines
+
+Prepare Jira closure update for Chris
+
+8 of 14 activities completed
+
+### **Deferred items to document**
+
+| Item                                      | Reason                             |
+| ----------------------------------------- | ---------------------------------- |
+| `beats-s3-output`                         | Intentionally excluded from DEV    |
+| EKS control plane routing                 | Kubernetes integration unavailable |
+| GuardDuty routing                         | AWS integration unavailable        |
+| Integration-specific ingestion validation | Pending integration availability   |
+
+Also retain evidence of the corrected Com-LMA output configuration and verify any potential impact from the earlier accidental update separately.
+
+**Next action:** Execute Steps 3 and 4 and share the results. No further deployment, Logstash restart, integration installation or snapshot creation is required for these checks.
