@@ -1,0 +1,184 @@
+The latest screenshots confirm that the **Non-LMA DEV Logstash environment is operational after Batch 10B**, and you have successfully reviewed the pipeline settings and the four important output configuration differences.
+
+We are now at the final validation stage of LMA-3785. No further pipeline changes are recommended until the remaining functional differences have been reviewed.
+
+## **1. Pipeline settings validation**
+
+# **46 individual setting differences**
+
+Across 34 pipelines
+
+pipeline.workers
+
+**32**
+
+pipeline.batch.size
+
+**13**
+
+queue.max_bytes
+
+**1**
+
+The only difference outside worker count and batch size is:
+
+| Setting         | Com-LMA PROD        | Non-LMA DEV         |
+| --------------- | ------------------- | ------------------- |
+| Pipeline        | beats-elastic-agent | beats-elastic-agent |
+| queue.max_bytes | 2 GB                | 1 GB                |
+
+**Recommendation:** Retain all 34 pipelines' existing DEV settings. These differences are consistent with environment-specific capacity and performance tuning, although they do not independently prove that the settings are optimally sized.
+
+## **2. Configuration differences – review results**
+
+| Pipeline                       | Difference identified                                                                                  | Action                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
+| `beats-output-ingest-pipeline` | Dynamic index naming and dedicated Squid ingest pipeline in DEV                                        | Retain; verify ingest dependency               |
+| `beats-output-moncluster`      | Non-LMA monitoring host, Stage-based index names, SQS exclusion and absence of Kibana audit forwarding | Retain; confirm routing exception              |
+| `beats-squid-logs`             | DEV forwards to `beats-output-ingest-pipeline` instead of writing directly to Elasticsearch            | Retain; verify end-to-end flow                 |
+| `beats-winlogbeat-output`      | DEV does not explicitly use the PROD version-specific Winlogbeat routing ingest pipeline               | Retain; confirm intended processing difference |
+| `beats-winlogbeat-output`      | S3 output removed                                                                                      | Retain exclusion                               |
+
+These are functional output differences, not just formatting or hostname differences. As per Chris's instruction, do not change the filters again or overwrite these DEV configurations with PROD configurations.
+
+## **3. Runtime validation results**
+
+The Logstash statistics also look encouraging.
+
+| Pipeline                     | Events IN | Events OUT |
+| ---------------------------- | --------- | ---------- |
+| beats-elastic-agent          | 502,670   | 505,098    |
+| beats-metricbeat-output      | 548,465   | 548,623    |
+| beats-output-moncluster      | 54,004    | 53,096     |
+| beats-filebeat               | 29,413    | 29,413     |
+| beats-filebeat-output        | 8,376     | 1,078      |
+| beats-auditbeat              | 58,386    | 49,862     |
+| beats-output-ingest-pipeline | 21,037    | 21,090     |
+| beats-agent-logs             | 1,075     | 1,075      |
+
+All displayed pipeline reload failures: 0
+
+All displayed queue event counts: 0
+
+Multiple pipelines processing events
+
+65 pipelines loaded, as previously verified
+
+Newly added pipelines have not received events
+
+The difference between events IN and OUT does not automatically indicate data loss. Filters can drop, split or generate events, and the counters are cumulative. However, Elasticsearch indexing must be validated separately.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **4. Next steps – final dependency validation**
+
+### **Step 1: Check Squid ingest pipeline**
+
+Run in **Non-LMA DEV Kibana Dev Tools only**:
+
+```
+GET /_ingest/pipeline/filebeat-8.13.4-squid-log-pipeline
+```
+
+This is important because your DEV `beats-output-ingest-pipeline` explicitly references this Elasticsearch ingest pipeline.
+
+Expected response: `200 OK`.
+
+If it returns `404`, document the missing dependency. Do not immediately modify the Logstash configuration.
+
+### **Step 2: Check Winlogbeat ingest pipelines**
+
+```
+GET /_ingest/pipeline/winlogbeat-*-routing
+```
+
+Check whether the PROD-referenced versions are available in DEV:
+
+- `winlogbeat-8.18.6-routing`
+- `winlogbeat-8.19.14-routing`
+
+This is an informational check. Your current DEV output does not explicitly reference these pipelines, so do not add them without confirming the requirement.
+
+### **Step 3: Validate recent Elasticsearch ingestion**
+
+Run in Non-LMA Kibana:
+
+```
+GET /filebeat-*,metricbeat-*,auditbeat-*,packetbeat-*,winlogbeat-*/_search?ignore_unavailable=true
+{
+  "size": 0,
+  "track_total_hits": true,
+  "query": {
+    "range": {
+      "@timestamp": {
+        "gte": "now-15m",
+        "lte": "now"
+      }
+    }
+  },
+  "aggs": {
+    "events_by_index": {
+      "terms": {
+        "field": "_index",
+        "size": 50
+      }
+    }
+  }
+}
+```
+
+This will confirm which indices contain recent events and provide evidence that data is reaching Elasticsearch.
+
+### **Step 4: Check current pipeline throughput**
+
+Run on your DEV Logstash EC2 instance:
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq -r '
+["PIPELINE","INPUT_EPS","OUTPUT_EPS","QUEUED"],
+(.pipelines | to_entries[] |
+[
+.key,
+(.value.flow.input_throughput.current // "N/A"),
+(.value.flow.output_throughput.current // "N/A"),
+(.value.queue.events_count // "N/A")
+]) | @tsv' | column -t
+```
+
+Unlike cumulative event counts, this provides current throughput in events per second.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **5. Final LMA-3785 status**
+
+| Activity                               | Status                         |
+| -------------------------------------- | ------------------------------ |
+| Pipeline inventory comparison          | Completed                      |
+| Batch 1–10B deployment                 | Completed                      |
+| Post-deployment JSON export            | Completed                      |
+| Elasticsearch snapshot backup          | Completed                      |
+| Production reference scan              | Passed for checked patterns    |
+| 28 configuration differences           | Review in progress             |
+| 34 pipeline settings differences       | Reviewed – recommend retaining |
+| Logstash runtime validation            | Passed initial checks          |
+| S3 output pipeline                     | Excluded                       |
+| EKS and GuardDuty pipelines            | Deployed, routing deferred     |
+| Integration dependencies               | Pending                        |
+| End-to-end validation of new pipelines | Pending source traffic         |
+| Jira closure                           | Pending final review           |
+
+**My recommendation is not to create Batch 11.** The synchronisation deployment is substantially complete. We should now finish the dependency checks, document the intentional environment-specific differences and obtain agreement on the outstanding exceptions before closing LMA-3785.
+
+Execute the four validation steps above. All four are read-only and will not modify your existing configurations.
