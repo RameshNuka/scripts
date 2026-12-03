@@ -1,0 +1,165 @@
+The screenshots confirm that you have successfully generated the detailed comparison reports for **LMA-3785 – Com-LMA PROD to Non-LMA DEV Logstash pipeline synchronisation**.
+
+## **1. Current validation status**
+
+PROD pipelines
+
+# **61**
+
+DEV pipelines
+
+# **65**
+
+Common pipelines
+
+# **60**
+
+Missing in DEV – S3 output
+
+# **1**
+
+Pipeline configuration comparison
+
+# **32 / 60**
+
+53.3% exact matches
+
+● 32 exact matches
+
+● 28 differences
+
+Pipeline settings comparison
+
+26 exact matches
+
+34 differences
+
+The 28 configuration differences and 34 pipeline settings differences do **not** necessarily mean that 62 corrections are required. Several pipelines appear in both categories, and many differences are intentional.
+
+## **2. Differences identified from your screenshots**
+
+| Difference                                           | Recommended action    |
+| ---------------------------------------------------- | --------------------- |
+| PROD Elasticsearch hosts replaced with Non-LMA hosts | Retain DEV            |
+| Monitoring cluster hostname                          | Retain DEV            |
+| `beats-s3-output` routing removed                    | Retain exclusion      |
+| DEV-specific pipeline routing                        | Retain                |
+| CDS, Power BI, Glue and FSx routing                  | Retain                |
+| EKS and GuardDuty routing not enabled                | Keep deferred         |
+| Elastic Agent default Stage `non` instead of `com`   | Retain DEV            |
+| WAF Stage `dev` instead of `prd`                     | Retain DEV            |
+| Worker count and batch size differences              | Retain pending review |
+| Indentation and formatting                           | No changes required   |
+| Different index naming and output processing         | Review and document   |
+
+As per Chris's instruction, **we should not make further filter changes** as part of this review.
+
+## **3. Validate pipeline settings differences**
+
+From the screenshots, I can see the following examples:
+
+| Pipeline                     | Setting    | PROD | DEV  |
+| ---------------------------- | ---------- | ---- | ---- |
+| beats-aem-logs               | Workers    | 2    | 1    |
+| beats-apm                    | Workers    | 4    | 1    |
+| beats-auditbeat              | Workers    | 16   | 4    |
+| beats-auditbeat              | Batch size | 2500 | 1000 |
+| beats-auditbeat-output       | Workers    | 16   | 2    |
+| beats-dell-boomi-common-logs | Workers    | 6    | 1    |
+| beats-dell-boomi-logs        | Workers    | 4    | 1    |
+| beats-doc-man-logs           | Workers    | 4    | 1    |
+| beats-elastic-agent          | Batch size | 1500 | 1000 |
+
+These are consistent with environment-specific performance tuning. There is no reason to copy PROD worker counts into DEV automatically.
+
+### **Step 1 — Get a summary of all settings differences**
+
+Run on your local Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+cut -d, -f2 final-validation/settings-detail.txt \
+| sort | uniq -c | sort -nr
+```
+
+### **Step 2 — Check for differences other than performance tuning**
+
+```
+awk -F, '$2 !~ /^(pipeline.workers|pipeline.batch.size|pipeline.batch.delay)$/' \
+final-validation/settings-detail.txt
+```
+
+This will identify any additional settings differences, such as persistent queues, ECS compatibility or checkpoint settings, which we should review separately.
+
+## **4. Review important output configuration differences**
+
+Most of the hostname differences look correct. However, I noticed some additional output and index routing differences that need to be documented before closure.
+
+Run this command:
+
+```
+for pipeline in beats-output-ingest-pipeline \
+beats-output-moncluster \
+beats-squid-logs \
+beats-winlogbeat-output; do
+
+    echo "===== $pipeline ====="
+
+    cat "final-validation/config-diffs/$pipeline.diff"
+
+    echo ""
+
+done
+```
+
+These four pipelines deserve particular attention because they have differences beyond Elasticsearch hostnames, including index naming and downstream routing.
+
+Review the output locally and redact sensitive information before sharing screenshots.
+
+## **5. Validate runtime event processing**
+
+Once the configuration review is complete, run the following on your Non-LMA DEV Logstash EC2 instance.
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq -r '
+["PIPELINE","EVENTS_IN","EVENTS_OUT","QUEUED","RELOAD_FAILURES"],
+(.pipelines | to_entries[] |
+[
+.key,
+.value.events.in,
+.value.events.out,
+(.value.queue.events_count // "N/A"),
+.value.reloads.failures
+]) | @tsv' | column -t
+```
+
+This will provide a consolidated report for all 65 pipelines instead of checking them individually.
+
+Run it twice, approximately five minutes apart, to identify active event processing and any growing queue backlog. Pipelines without incoming source traffic can legitimately show zero events. Successful reloads alone do not prove successful Elasticsearch ingestion.
+
+## **6. Remaining activities before Jira closure**
+
+**Final validation checklist**
+
+2 of 6
+
+Review remaining configuration differences
+
+Classify pipeline settings differences
+
+Validate runtime event processing and queues
+
+Document S3 output exclusion
+
+Document EKS and GuardDuty integration dependencies
+
+Prepare final evidence and Jira closure update
+
+**For now, execute Sections 3 and 4 and share the output.** We can then finish classifying the differences without modifying the existing pipelines.
+
+I would not create Batch 11 or restart Logstash at this stage. All remaining activities are validation and documentation unless we identify a genuine functional issue.
