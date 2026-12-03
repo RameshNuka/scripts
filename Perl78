@@ -1,0 +1,139 @@
+The pipeline dependency check has completed successfully, but it has identified **two unresolved pipeline routes in Non-LMA DEV**. We should investigate these before closing LMA-3785.
+
+## **1. Dependency validation results**
+
+Pipeline addresses identified
+
+# **58**
+
+Routes checked
+
+# **114**
+
+Resolved routes
+
+# **112**
+
+Unresolved routes
+
+# **2**
+
+98.25% of checked routes resolved in the configuration export.
+
+| Source pipeline | Unresolved destination        |
+| --------------- | ----------------------------- |
+| `sqs-input`     | `sqs-threat-intel-abuse-misp` |
+| `sqs-input`     | `sqs-ip-list`                 |
+
+These routes were also present in the earlier DEV configuration screenshots before Batch 10B. Therefore, they appear to be **pre-existing DEV dependencies rather than newly introduced issues**.
+
+However, we need to establish whether the receiving pipeline addresses are genuinely missing or whether the validation script has missed them.
+
+## **2. Check whether this is a pre-existing issue**
+
+Execute on your **local Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+for env in prod-current dev-current; do
+    echo "===== $env ====="
+
+    grep -n -B 3 -A 3 -E \
+    'sqs-threat-intel-abuse-misp|sqs-ip-list' \
+    "sync-results/$env/sqs-input.conf"
+
+    echo ""
+done
+```
+
+This will establish whether these two routing conditions existed in PROD and DEV before our synchronisation activity.
+
+## **3. Search for the receiving pipeline addresses**
+
+Run the following against both PROD and DEV configuration exports.
+
+```
+for env in prod-current dev-current; do
+    echo "===== $env ====="
+
+    grep -nE \
+    'address[[:space:]]*=>.*(sqs-threat-intel-abuse-misp|sqs-ip-list)' \
+    sync-results/$env/*.conf
+
+    echo ""
+done
+```
+
+Also search the final Batch 10B JSON export, including references that the previous script may have missed.
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+for my $id (sort keys %$d) {
+    my $config = $d->{$id}{pipeline};
+
+    my @lines = split /\n/, $config;
+
+    for my $i (0 .. $#lines) {
+        if ($lines[$i] =~ /sqs-threat-intel-abuse-misp|sqs-ip-list/) {
+            print "$id:", $i+1, ": ", $lines[$i], "\n";
+        }
+    }
+}
+' non-lma-dev-post-recovery-batch10b-fixed.json
+```
+
+## **4. Check pipeline availability from Kibana**
+
+Execute in **Non-LMA DEV Kibana Dev Tools** individually.
+
+```
+GET /_logstash/pipeline/sqs-threat-intel-abuse-misp
+```
+
+```
+GET /_logstash/pipeline/sqs-ip-list
+```
+
+```
+GET /_logstash/pipeline/sqs-threat-intel
+```
+
+The third API is important because the existing `sqs-threat-intel` pipeline may provide related functionality. However, we should not assume it is an equivalent destination.
+
+## **5. Check Logstash runtime warnings**
+
+Execute on the **Non-LMA DEV EC2 server**.
+
+```
+grep -Ei \
+'sqs-threat-intel-abuse-misp|sqs-ip-list|address was unavailable|Attempted to send event' \
+/var/log/logstash/logstash-plain.log \
+| tail -50
+```
+
+Even when Logstash is green, an unavailable downstream pipeline can block event delivery when the corresponding routing condition is triggered. The default `ensure_delivery` setting is `true`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+Previously, `sqs-input` had zero incoming events, which could explain why these missing dependencies have not caused visible processing issues.
+
+## **6. How we should proceed**
+
+| Finding                                | Recommended action                               |
+| -------------------------------------- | ------------------------------------------------ |
+| Address exists under another pipeline  | Validate the receiving configuration and runtime |
+| Missing in both PROD and original DEV  | Document as a pre-existing dependency            |
+| Exists in PROD but missing in DEV      | Review for synchronisation                       |
+| DEV-specific route with no destination | Discuss with Chris before changing               |
+| No source traffic                      | Record functional validation as pending          |
+
+**Do not make any pipeline changes at this stage.** Do not remove the routing conditions, create dummy pipelines or set `ensure_delivery => false` simply to eliminate the warnings.
+
+Run Steps 2, 3 and 4 first and share the results. We can then determine whether a Batch 11 is actually required or whether these two dependencies can be documented as existing exceptions for ticket closure.
