@@ -1,0 +1,129 @@
+This screenshot confirms that the two unresolved pipeline dependencies were **already present before our LMA-3785 synchronisation changes**. They were not introduced during Batch 10B.
+
+## **1. Missing pipeline dependency analysis**
+
+| Pipeline dependency              | COM-LMA PROD                                | Non-LMA original DEV | Non-LMA current DEV |
+| -------------------------------- | ------------------------------------------- | -------------------- | ------------------- |
+| `sqs-threat-intel-abuse-misp`    | Not referenced in the checked configuration | Referenced           | Referenced          |
+| `sqs-ip-list`                    | Referenced                                  | Referenced           | Referenced          |
+| Destination pipeline definitions | Not found                                   | Not found            | Not found           |
+
+The current DEV configuration contains these references inside `sqs-input`:
+
+- Line 166: `sqs-threat-intel-abuse-misp`
+- Line 169: `sqs-ip-list`
+
+Neither destination was found in the checked pipeline configurations.
+
+**Recommendation:** Retain the existing routing configuration for now and document both as pre-existing exceptions. Do not remove the routes or create dummy pipelines without Chris's confirmation. If matching events arrive, the missing destinations could block processing.
+
+## **2. Document the exceptions**
+
+Run the following on your **local Mac terminal**. This only creates a documentation file; it does not modify Elasticsearch or Logstash.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+cat > final-validation/dependency-exceptions.txt <<'EOF'
+LMA-3785 - Pipeline Dependency Exceptions
+Date: 2026-12-03
+
+Exception 1:
+Source: sqs-input
+Destination: sqs-threat-intel-abuse-misp
+Status: Pre-existing DEV dependency
+Destination pipeline: Not available
+Action: Retained existing configuration.
+
+Exception 2:
+Source: sqs-input
+Destination: sqs-ip-list
+Status: Pre-existing PROD and DEV dependency
+Destination pipeline: Not available
+Action: Retained existing configuration.
+
+Runtime observation:
+No SQS input traffic observed during validation.
+No related destination errors observed in checked logs.
+
+Risk:
+Matching events may block upstream processing
+because the destination pipeline is unavailable.
+
+Recommendation:
+Review with Chris before modifying existing
+routing or creating destination pipelines.
+
+No remediation performed under LMA-3785.
+EOF
+
+cat final-validation/dependency-exceptions.txt
+```
+
+Elastic confirms that unavailable downstream pipelines can block upstream processing because `ensure_delivery` defaults to `true`.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **3. Overall LMA-3785 status**
+
+PROD pipelines
+
+# **61**
+
+DEV pipelines
+
+# **65**
+
+Common pipelines
+
+# **60**
+
+Exact configuration matches
+
+**32**
+
+Whitespace-only differences\*
+
+**10**
+
+Remaining configuration differences
+
+**18**
+
+\*Based on whitespace-insensitive comparison, not functional testing.
+
+| Validation activity                | Status         |
+| ---------------------------------- | -------------- |
+| Logstash runtime health            | Green          |
+| Total loaded pipelines             | 65             |
+| Pipelines with observed traffic    | 13             |
+| Pipelines without observed traffic | 52             |
+| Reload failures at last check      | 0              |
+| Queued events at last check        | 0              |
+| Pipeline routes checked            | 114            |
+| Unresolved dependencies            | 2 pre-existing |
+| Production-only S3 pipeline        | Excluded       |
+| DEV-only pipelines                 | 5 retained     |
+| Pipeline settings differences      | 34 pipelines   |
+| AWS/Kubernetes integration assets  | Outstanding    |
+| JSON export                        | Completed      |
+| Snapshot backup                    | Completed      |
+
+## **4. Remaining activities**
+
+- Pipeline synchronisation through Batch 10B
+- Production and development inventory comparison
+- Configuration and settings comparison
+- Runtime health validation
+- Elasticsearch ingestion verification for active sources
+- Pipeline dependency analysis
+- Save dependency exceptions using the above command
+- Prepare consolidated validation report
+- Obtain Chris's review of retained differences and exceptions
+- Update Jira LMA-3785
+
+**No Batch 11 deployment is required at this stage.** We should move to final documentation and review rather than making further changes to the working Non-LMA environment. Full functional validation remains outstanding for pipelines without source traffic and those with missing integration assets.
