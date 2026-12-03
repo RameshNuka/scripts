@@ -1,0 +1,258 @@
+**Batch 10B has been successfully completed and validated.** Both screenshots confirm that the JSON conversion issue is resolved and the deployed routing configurations match the locally prepared configurations.
+
+Non-LMA DEV pipelines
+
+# **65**
+
+Batch 10B matches
+
+# **2/2**
+
+JSON conversion successful
+
+All 65 pipeline strings converted
+
+beats-filebeat — MATCHED
+
+sqs-input — MATCHED
+
+Post-Batch 10B snapshot completed
+
+Now we can proceed with the **final consolidated comparison for LMA-3785**. No further deployment is required at this stage.
+
+## **Step 1 – Final PROD vs DEV pipeline comparison**
+
+Run the following from your Mac terminal.
+
+We will use:
+
+- PROD: `com-lma-prod-latest-fixed.json`
+- DEV: `non-lma-dev-post-recovery-batch10b-fixed.json`
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+mkdir -p final-validation
+
+perl -MJSON::PP -e '
+sub load_json {
+    open my $fh, "<:raw", $_[0] or die $!;
+    local $/;
+    return decode_json(<$fh>);
+}
+
+my $prod = load_json($ARGV[0]);
+my $dev = load_json($ARGV[1]);
+
+my @common = grep { exists $dev->{$_} } sort keys %$prod;
+my @missing = grep { !exists $dev->{$_} } sort keys %$prod;
+my @devonly = grep { !exists $prod->{$_} } sort keys %$dev;
+
+print "===== FINAL PIPELINE INVENTORY =====\n";
+print "PROD pipelines: ", scalar(keys %$prod), "\n";
+print "DEV pipelines: ", scalar(keys %$dev), "\n";
+print "Common pipelines: ", scalar(@common), "\n";
+print "Missing in DEV: ", scalar(@missing), "\n";
+print "DEV-only pipelines: ", scalar(@devonly), "\n";
+
+print "\n===== MISSING IN DEV =====\n";
+print "$_\n" for @missing;
+
+print "\n===== DEV-ONLY PIPELINES =====\n";
+print "$_\n" for @devonly;
+
+' com-lma-prod-latest-fixed.json \
+non-lma-dev-post-recovery-batch10b-fixed.json \
+| tee final-validation/final-inventory.txt
+```
+
+### **Expected output**
+
+```
+===== FINAL PIPELINE INVENTORY =====
+PROD pipelines: 61
+DEV pipelines: 65
+Common pipelines: 60
+Missing in DEV: 1
+DEV-only pipelines: 5
+
+===== MISSING IN DEV =====
+beats-s3-output
+
+===== DEV-ONLY PIPELINES =====
+beats-audit
+beats-sre-logs
+sqs-exchange-logs
+sqs-non-lma-test
+sqs-threat-intel
+```
+
+### **Expected final pipeline distribution**
+
+Com-LMA PROD
+
+**61**
+
+Non-LMA DEV
+
+**65**
+
+60 common
+
+1 PROD-only
+
+5 DEV-only
+
+## **Step 2 – Compare all 60 common pipeline configurations**
+
+This command compares the complete pipeline configuration and pipeline settings between PROD and the final DEV export.
+
+```
+perl -MJSON::PP -e '
+sub load_json {
+    open my $fh, "<:raw", $_[0] or die $!;
+    local $/;
+    return decode_json(<$fh>);
+}
+
+my $prod = load_json($ARGV[0]);
+my $dev = load_json($ARGV[1]);
+
+my $json = JSON::PP->new->canonical;
+
+my $matched = 0;
+my $different = 0;
+
+print "Pipeline,Configuration,Pipeline_Settings\n";
+
+for my $id (sort keys %$prod) {
+
+    next unless exists $dev->{$id};
+
+    my $config = 
+        $prod->{$id}{pipeline} eq $dev->{$id}{pipeline}
+        ? "MATCHED" : "DIFFERENT";
+
+    my $settings =
+        $json->encode($prod->{$id}{pipeline_settings})
+        eq
+        $json->encode($dev->{$id}{pipeline_settings})
+        ? "MATCHED" : "DIFFERENT";
+
+    print "$id,$config,$settings\n";
+
+    if ($config eq "MATCHED") {
+        $matched++;
+    } else {
+        $different++;
+    }
+}
+
+print STDERR "\nExact configuration matches: $matched\n";
+print STDERR "Configuration differences: $different\n";
+
+' com-lma-prod-latest-fixed.json \
+non-lma-dev-post-recovery-batch10b-fixed.json \
+> final-validation/final-pipeline-comparison.csv
+
+cat final-validation/final-pipeline-comparison.csv
+```
+
+**Important:** We are not expecting all 60 pipeline configurations to be identical because we deliberately retained DEV-specific hostnames, inputs, outputs, routing conditions and other environment-specific configurations.
+
+A `DIFFERENT` result does not automatically indicate a synchronisation failure.
+
+## **Step 3 – Validate the final DEV routing**
+
+Extract the final deployed configurations for the two main routing pipelines.
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+for my $id (qw(beats-filebeat sqs-input)) {
+
+    open my $fh, ">:encoding(UTF-8)",
+        "final-validation/$id.conf" or die $!;
+
+    print $fh $d->{$id}{pipeline};
+    close $fh;
+
+    print "EXTRACTED: $id\n";
+}
+' non-lma-dev-post-recovery-batch10b-fixed.json
+```
+
+Check the new routes:
+
+```
+grep -nE 'beats-cds-logs|beats-power-bi|sqs-aws-glue-logs|sqs-aws-fsx|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|beats-s3-output' \
+final-validation/*.conf
+```
+
+Expected routing status:
+
+| Destination pipeline             | Routing status |
+| -------------------------------- | -------------- |
+| `beats-cds-logs`                 | Enabled        |
+| `beats-power-bi`                 | Enabled        |
+| `sqs-aws-glue-logs`              | Enabled        |
+| `sqs-aws-fsx`                    | Enabled        |
+| `sqs-aws-eks-control-plane-logs` | Deferred       |
+| `sqs-aws-guardduty-logs`         | Deferred       |
+| `beats-s3-output`                | Excluded       |
+
+The EKS and GuardDuty pipelines have been deployed, but their upstream routing was intentionally not enabled because the corresponding Kubernetes and AWS integrations are unavailable in Non-LMA DEV.
+
+## **Step 4 – Check for unwanted PROD references**
+
+```
+perl -MJSON::PP -0777 -ne '
+my $d = decode_json($_);
+
+my $count = 0;
+
+for my $id (sort keys %$d) {
+    if ($d->{$id}{pipeline} =~
+        /elastic\.lm\.com\.|beats-s3-output|your-dev-username/i) {
+
+        print "REVIEW_REQUIRED: $id\n";
+        $count++;
+    }
+}
+
+print "Total pipelines requiring reference review: $count\n";
+' non-lma-dev-post-recovery-batch10b-fixed.json
+```
+
+Ideally, the result should be:
+
+```
+Total pipelines requiring reference review: 0
+```
+
+Any matches should be reviewed individually rather than automatically removed.
+
+## **Current overall LMA-3785 status**
+
+| Activity                               | Status      |
+| -------------------------------------- | ----------- |
+| Batch 1–5 synchronisation              | Completed   |
+| Batch 6 manual filter synchronisation  | Completed   |
+| Batch 7 WAF pipeline                   | Completed   |
+| Batch 8A common integration output     | Completed   |
+| Batch 8B new application pipelines     | Completed   |
+| Batch 9 filter synchronisation         | Completed   |
+| Batch 10A EKS and GuardDuty deployment | Completed   |
+| Batch 10B routing updates              | Completed   |
+| DEV-specific pipelines retained        | Completed   |
+| Final JSON export and conversion       | Completed   |
+| Final snapshot                         | Completed   |
+| Final consolidated comparison          | In progress |
+| AWS and Kubernetes integrations        | Deferred    |
+| End-to-end ingestion validation        | Pending     |
+| Jira closure and documentation         | Pending     |
+
+**Run Steps 1–4 and share the outputs.** After reviewing the remaining configuration differences, we can perform the final runtime and ingestion validation and prepare the LMA-3785 closure summary for Chris.
+
+All the above commands are read-only with respect to Elasticsearch and Logstash. They only read your local exports and create local validation reports. No changes will be made to either PROD or DEV.
