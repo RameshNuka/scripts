@@ -1,0 +1,152 @@
+The screenshots confirm that **Steps 1, 2 and 3 have been completed successfully** for the Non-LMA DEV environment.
+
+## **1. Validation results**
+
+**Logstash operational**
+
+Green
+
+Running pipelines
+
+# **65/65**
+
+Reload failures
+
+# **0**
+
+Queued events
+
+# **36**
+
+Central pipeline management
+
+## **Enabled**
+
+All seven recently created or updated pipeline configurations are available in Elasticsearch:
+
+| Pipeline                         | Status    |
+| -------------------------------- | --------- |
+| `beats-cds-logs`                 | Available |
+| `beats-power-bi`                 | Available |
+| `sqs-aws-glue-logs`              | Available |
+| `sqs-aws-fsx`                    | Available |
+| `sqs-aws-eks-control-plane-logs` | Available |
+| `sqs-aws-guardduty-logs`         | Available |
+| `sqs-common-integration-output`  | Available |
+
+## **2. Important finding – automatic pipeline registration**
+
+Your `logstash.yml` contains:
+
+```
+xpack.management.enabled: true
+xpack.management.pipeline.id: ["beats-*", "sqs-*"]
+```
+
+This is the configuration we wanted to confirm.
+
+Logstash automatically discovers centrally managed pipelines matching `beats-*` and `sqs-*` from its configured management Elasticsearch cluster.
+
+**No changes are required to&#x20;**`logstash.yml`**&#x20;to register the newly created pipelines.** However, we still need to confirm how the individual DEV builds receive the centrally managed pipeline configurations.
+
+Elastic confirms that matching new pipelines can be picked up without restarting Logstash.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **3. Check the 36 queued events**
+
+36 queued events is not necessarily an issue during active ingestion. We only need to establish that the queue is not continuously growing.
+
+Run on your **Non-LMA Logstash EC2 server**:
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq '.pipelines | to_entries[] |
+select((.value.queue.events_count // 0) > 0) |
+{
+  pipeline: .key,
+  queued: .value.queue.events_count,
+  events_in: .value.events.in,
+  events_out: .value.events.out
+}'
+```
+
+Execute this twice, approximately 30–60 seconds apart.
+
+If the queue drains or remains small while events continue processing, no corrective action is necessary.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **4. Verify the snapshot**
+
+Run in **Non-LMA Kibana Dev Tools**:
+
+```
+GET /_cat/snapshots/s3_repo_logstash_pipelines?v&s=end_epoch:desc
+```
+
+Confirm the Batch 10b snapshot has `SUCCESS` status.
+
+There is no need to create another snapshot at this stage if the existing snapshot contains all the final pipeline changes.
+
+## **5. Identify the DEV build mechanism**
+
+Since the objective is to make these pipelines available to all future individual DEV builds, we now need to identify where the build automation restores or deploys the Logstash configuration.
+
+Go to the GitHub repository used for creating individual Non-LMA DEV environments.
+
+If you have cloned the repository locally, run:
+
+```
+git grep -n -i -E \
+'logstash_management|s3_repo_logstash_pipelines|_logstash/pipeline|_restore|xpack.management.pipeline.id'
+```
+
+Also check the existing release tags:
+
+```
+git tag --sort=-creatordate | head -20
+```
+
+If you are using the GitHub UI, search the repository for:
+
+- `logstash_management`
+- `s3_repo_logstash_pipelines`
+- `logstash.yml`
+- `snapshot`
+- `_restore`
+
+These checks will establish whether we need to update a snapshot reference, configuration file, build artifact or Git release tag.
+
+## **6. Remaining activities for LMA-3785**
+
+| Activity                                                         | Status       |
+| ---------------------------------------------------------------- | ------------ |
+| Pipeline synchronisation                                         | Completed    |
+| Pipeline registration                                            | Completed    |
+| Runtime validation – 65 pipelines                                | Completed    |
+| Existing ingestion validation                                    | Completed    |
+| Further filter comparison                                        | Not required |
+| PROD capacity settings alignment                                 | Not required |
+| Enable all data sources                                          | Not required |
+| Final queue validation                                           | Pending      |
+| Snapshot verification                                            | Pending      |
+| Document existing missing dependencies and deferred integrations | Pending      |
+| DEV build baseline update/tagging                                | Pending      |
+| Validate a fresh DEV build                                       | Pending      |
+| Jira closure                                                     | Pending      |
+
+**Next action:** Complete the queue and snapshot checks, then open the GitHub repository responsible for individual DEV builds and share its folder structure.
+
+We should not make any further pipeline configuration changes or create a release tag until we identify the actual build mechanism.
