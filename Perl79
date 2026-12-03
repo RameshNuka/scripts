@@ -1,0 +1,129 @@
+The screenshots and the two **404 responses confirm that these are pre-existing unresolved pipeline dependencies**, based on the original configuration exports and the current Non-LMA DEV checks. They were not introduced by our Batch 10B synchronisation.
+
+## **1. Final dependency findings**
+
+| Validation                                   | `sqs-threat-intel-abuse-misp` | `sqs-ip-list`                          |
+| -------------------------------------------- | ----------------------------- | -------------------------------------- |
+| Original Com-LMA routing                     | Not present                   | Present                                |
+| Original Non-LMA routing                     | Present                       | Present                                |
+| Receiving address in original Com-LMA export | Not found                     | Not found                              |
+| Receiving address in original Non-LMA export | Not found                     | Not found                              |
+| Post-Batch 10B receiving address             | Not found                     | Not found                              |
+| Non-LMA pipeline API                         | 404                           | 404                                    |
+| Related runtime warnings in checked log      | None found                    | None found                             |
+| Classification                               | Pre-existing DEV dependency   | Pre-existing shared routing dependency |
+
+The `sqs-threat-intel` pipeline exists and returns HTTP 200, but it has a different receiving address. We should not redirect traffic to it without confirming its intended functionality.
+
+**Recommendation: retain the existing routing conditions and document both dependencies as exceptions requiring Chris's review. No Batch 11 deployment is required solely to address these findings at this stage.**
+
+## **2. Regarding the Logstash warning**
+
+Your EC2 screenshot shows one warning at `08:46:27` on 3 December:
+
+```
+Attempted to send event to 'beats-output-moncluster'
+but that address was unavailable.
+```
+
+This is likely related to the daily startup sequence you mentioned earlier, where the sending pipeline started before the receiving pipeline was ready.
+
+Run this on the **Non-LMA EC2 server** to confirm both pipelines are operational now.
+
+```
+LS_IP="172.25.183.56"
+
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq '.pipelines | {
+  "beats-output-moncluster": .["beats-output-moncluster"].events,
+  "beats-packetbeat-output": .["beats-packetbeat-output"].events,
+  "sqs-input": .["sqs-input"].events
+}'
+```
+
+If both output pipelines are processing events and the warning is not recurring, no corrective action is required for that startup warning.
+
+The two missing SQS destinations remain a potential risk because Logstash can block upstream processing when an event is routed to an unavailable pipeline.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **3. Document the existing exceptions**
+
+Execute on your **local Mac terminal**.
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+cat > final-validation/dependency-exceptions.txt <<'EOF'
+LMA-3785 - Pipeline Dependency Exceptions
+Environment: Non-LMA DEV
+Validation date: 2026-12-03
+
+Total routes checked: 114
+Resolved routes: 112
+Unresolved routes: 2
+
+Exception 1:
+Source: sqs-input
+Destination: sqs-threat-intel-abuse-misp
+Present in original DEV routing: Yes
+Present in PROD routing: No
+Receiving pipeline: Not found
+DEV API response: HTTP 404
+Classification: Pre-existing DEV dependency
+
+Exception 2:
+Source: sqs-input
+Destination: sqs-ip-list
+Present in original DEV routing: Yes
+Present in PROD routing: Yes
+Receiving pipeline: Not found in compared exports
+DEV API response: HTTP 404
+Classification: Pre-existing shared dependency
+
+Action:
+Existing routing conditions retained.
+No changes introduced to these dependencies.
+No related runtime warnings found in the checked log.
+Review required with application owner.
+EOF
+
+cat final-validation/dependency-exceptions.txt
+```
+
+## **4. Overall LMA-3785 status**
+
+| Activity                                           | Status                           |
+| -------------------------------------------------- | -------------------------------- |
+| PROD pipeline inventory – 61                       | Completed                        |
+| DEV pipeline inventory – 65                        | Completed                        |
+| Common pipelines – 60                              | Compared                         |
+| Exact configuration matches – 32                   | Validated                        |
+| Whitespace differences – 10                        | Identified                       |
+| Remaining configuration differences – 18           | Reviewed, exceptions to document |
+| Pipeline settings differences – 34                 | Retain DEV capacity settings     |
+| DEV-only pipelines – 5                             | Retained                         |
+| Production S3 output pipeline                      | Excluded from DEV                |
+| Logstash runtime – 65 pipelines                    | Running                          |
+| Pipeline reload failures                           | 0                                |
+| Queued events at last check                        | 0                                |
+| Elasticsearch data ingestion                       | Confirmed for active sources     |
+| JSON backup and snapshot                           | Completed                        |
+| Unresolved dependencies – 2                        | Owner review required            |
+| Kubernetes and AWS integration assets              | Pending                          |
+| Functional validation of pipelines without traffic | Pending                          |
+
+## **5. Remaining activities**
+
+- Confirm the monitoring output startup warning has recovered.
+- Record the two pre-existing dependency exceptions.
+- Retain existing DEV-specific configurations and capacity settings.
+- Prepare the final synchronisation report and Jira evidence.
+- Obtain Chris's confirmation on outstanding exceptions and functional testing.
+
+**No further Logstash configuration changes are recommended at present.** The synchronisation is substantially complete, and we should now focus on final evidence, outstanding dependencies and sign-off rather than introducing additional changes.
