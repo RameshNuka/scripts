@@ -1,0 +1,197 @@
+The final validation results look good. **Non-LMA DEV Logstash is operational with all 65 pipelines loaded, zero queued events and zero recorded reload failures in the current runtime.**
+
+We have also reduced the configuration differences requiring review from 28 to 18 by identifying 10 whitespace-only differences.
+
+## **1. Final validation summary**
+
+Logstash status
+
+# **GREEN**
+
+Running pipelines
+
+# **65**
+
+Queued events
+
+# **0**
+
+Reload failures
+
+# **0**
+
+Pipelines that received traffic
+
+# **13**
+
+Pipelines without traffic
+
+# **52**
+
+20% of pipelines have received events during the current runtime. The remaining pipelines require source traffic for functional validation; this does not mean they have failed.
+
+## **2. Final configuration comparison**
+
+## **60 common PROD and DEV pipelines**
+
+Exact configuration matches
+
+**32**
+
+Whitespace-only differences
+
+**10**
+
+Remaining configuration differences
+
+**18**
+
+| Comparison                          | Count |
+| ----------------------------------- | ----- |
+| Com-LMA PROD pipelines              | 61    |
+| Non-LMA DEV pipelines               | 65    |
+| Common pipelines                    | 60    |
+| Exact configuration matches         | 32    |
+| Whitespace-only differences         | 10    |
+| Remaining configuration differences | 18    |
+| Pipeline settings differences       | 34    |
+| DEV-only pipelines                  | 5     |
+| Missing in DEV – `beats-s3-output`  | 1     |
+
+The whitespace comparison is preliminary because `diff -wB` can also ignore whitespace inside quoted expressions. We should verify those differences before classifying them as functionally identical.
+
+## **3. Elasticsearch cluster health**
+
+| Parameter                 | Result |
+| ------------------------- | ------ |
+| Cluster status            | YELLOW |
+| Total nodes               | 1      |
+| Data nodes                | 1      |
+| Active primary shards     | 93     |
+| Unassigned primary shards | 0      |
+| Unassigned replica shards | 9      |
+| Pending tasks             | 0      |
+| Active shards             | 91.18% |
+
+The yellow status is consistent with a single-node DEV Elasticsearch cluster having replica shards that cannot be allocated to the same node as their primary shards.
+
+All primary shards are active, and the displayed Beats indices are green.
+
+**Do not change replica settings just to make the cluster green as part of LMA-3785.**
+
+## **4. Remaining 18 configuration differences**
+
+Based on the current and previous comparison results, I would classify them initially as follows:
+
+| Pipeline                      | Difference / proposed action                                      |
+| ----------------------------- | ----------------------------------------------------------------- |
+| beats-apm                     | Retain DEV hostname                                               |
+| beats-apm-server-logs         | Retain DEV monitoring hostname                                    |
+| beats-apm-server-otel-logs    | Retain DEV monitoring hostname                                    |
+| beats-auditbeat-output        | Retain DEV output and S3 exclusion                                |
+| beats-elastic-agent           | Review DEV-specific processing                                    |
+| beats-filebeat                | Retain DEV-specific routing                                       |
+| beats-filebeat-output         | Retain DEV hostname; review other differences                     |
+| beats-metricbeat-output       | Retain DEV output configuration                                   |
+| beats-output-ingest-pipeline  | Retain DEV Squid processing                                       |
+| beats-output-moncluster       | Retain DEV monitoring configuration; document routing differences |
+| beats-packetbeat-output       | Retain DEV hostname and S3 exclusion                              |
+| beats-squid-logs              | Retain DEV ingest pipeline routing                                |
+| beats-winlogbeat-output       | Retain DEV output; document ingest routing difference             |
+| sqs-aws-rds-metrics           | Review remaining differences                                      |
+| sqs-aws-waf                   | Retain DEV Stage condition                                        |
+| sqs-common-integration-output | Retain DEV hostname                                               |
+| sqs-iacx-environment-tracking | Retain DEV hostname; review other differences                     |
+| sqs-input                     | Retain DEV routing and document deferred integrations             |
+
+These are proposed dispositions, not final approvals.
+
+## **5. Next steps to proceed**
+
+### **Step 1 — Generate the remaining differences report**
+
+Run on your local Mac terminal:
+
+```
+cd ~/lma-pipeline-comparison/refresh-2026-12-01
+
+awk -F, '$2=="CONFIG_DIFFERENCE" {print $1}' \
+final-validation/config-classification.txt \
+> final-validation/remaining-config-differences.txt
+
+cat final-validation/remaining-config-differences.txt
+
+wc -l final-validation/remaining-config-differences.txt
+```
+
+Expected count:
+
+```
+18
+```
+
+### **Step 2 — Review the remaining important differences**
+
+Run the following to inspect five pipelines that still warrant closer review:
+
+```
+for pipeline in \
+beats-elastic-agent \
+beats-filebeat-output \
+beats-auditbeat-output \
+sqs-aws-rds-metrics \
+sqs-iacx-environment-tracking
+do
+    echo "===== $pipeline ====="
+
+    cat "final-validation/config-diffs/$pipeline.diff"
+
+    echo ""
+done
+```
+
+Share the output screenshots, with any sensitive values redacted. This will help determine whether the remaining differences are intentional DEV exceptions or require further discussion with Chris.
+
+### **Step 3 — Confirm the reason for Elasticsearch yellow health**
+
+Run in Non-LMA DEV Kibana Dev Tools:
+
+```
+GET /_cat/shards?v&h=index,shard,prirep,state,unassigned.reason&s=state
+```
+
+```
+GET /_cluster/allocation/explain
+```
+
+These are non-destructive validation requests. We expect the allocation explanation to indicate that the replica cannot be allocated on the node holding its primary.
+
+## **6. Remaining activities before Jira closure**
+
+Pipeline synchronisation through Batch 10B
+
+JSON export and snapshot backup
+
+65 pipelines running in Non-LMA DEV
+
+Logstash runtime and queue validation
+
+Elasticsearch data availability validation
+
+Squid and Winlogbeat ingest pipeline availability
+
+Pipeline settings comparison
+
+Final classification of 18 configuration differences
+
+Confirm whitespace-only differences
+
+Document AWS and Kubernetes integration dependencies
+
+Document beats-s3-output exclusion
+
+Record pending functional testing for pipelines without source traffic
+
+Prepare final LMA-3785 Jira update
+
+**My recommendation:** Do not start Batch 11 or deploy any additional changes now. As per Chris's guidance, retain the filters and existing DEV-specific settings. Complete the remaining difference review and document the exceptions before proceeding with ticket closure.
