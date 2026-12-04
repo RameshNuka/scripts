@@ -1,0 +1,207 @@
+Based on your screenshots, the existing DEV build uses a Logstash snapshot stored in the shared S3 repository. You have already created the updated snapshot with the LMA-3785 ticket reference.
+
+You do **not necessarily need to create a Snapshot Lifecycle Management (SLM) policy** to follow the existing naming convention. A manually created snapshot can also be used by the Startup-Object-Library.
+
+## **1. Existing snapshot configuration**
+
+| Parameter              | Current configuration                        |
+| ---------------------- | -------------------------------------------- |
+| Repository             | `s3_repo_logstash_pipelines`                 |
+| Repository type        | AWS S3                                       |
+| S3 bucket              | `sg-ssd-non-lma-elastic-core-system-backups` |
+| Base path              | `non-logstash-pipelines`                     |
+| S3 client              | `lma`                                        |
+| Server-side encryption | Enabled                                      |
+| Snapshot status        | SUCCESS                                      |
+| Index                  | `.logstash`                                  |
+| Feature state          | `logstash_management`                        |
+| Failed shards          | 0                                            |
+
+The existing snapshot name starts with `non-logstash-pipelines-` followed by a generated-looking suffix.
+
+Your Policies screenshot shows only the daily system-index backup policy, which uses a different repository. There is no dedicated Logstash snapshot policy visible in your individual DEV environment.
+
+## **2. Check how the original snapshot was created**
+
+Elasticsearch automatically appends a unique suffix to snapshot names generated through SLM policies. This would explain the existing naming format. However, the policy may have been deleted after creating the snapshot, or the snapshot may have originated from another cluster.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+First, execute these read-only APIs in DEV Kibana.
+
+```
+GET /_slm/policy
+```
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/non-logstash-pipelines-jmx6yb*?filter_path=snapshots.snapshot,snapshots.metadata,snapshots.feature_states,snapshots.indices,snapshots.include_global_state
+```
+
+Check whether the response metadata contains a `policy` field. This may identify the original SLM policy.
+
+## **3. Create a policy following the existing naming convention**
+
+If you want the new snapshot to follow the original `non-logstash-pipelines-<unique-suffix>` naming convention, you can create a temporary SLM policy.
+
+**Important:** Confirm with the repository owner that your DEV cluster is authorised to write to this shared S3 repository. Elastic recommends that only one cluster has write access to a shared snapshot repository.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+Once confirmed, execute the following in **Non-LMA DEV Kibana Dev Tools**.
+
+```
+PUT /_slm/policy/non-logstash-pipelines-release
+{
+  "name": "non-logstash-pipelines",
+  "schedule": "0 0 1 * * ?",
+  "repository": "s3_repo_logstash_pipelines",
+  "config": {
+    "indices": "-*",
+    "include_global_state": false,
+    "feature_states": [
+      "logstash_management"
+    ],
+    "ignore_unavailable": false,
+    "partial": false
+  }
+}
+```
+
+Expected response:
+
+```
+{
+  "acknowledged": true
+}
+```
+
+### **Policy configuration**
+
+| Parameter                         | Value                            |
+| --------------------------------- | -------------------------------- |
+| Policy name                       | `non-logstash-pipelines-release` |
+| Snapshot name prefix              | `non-logstash-pipelines`         |
+| Repository                        | Existing Logstash S3 repository  |
+| Schedule                          | Daily at 01:00 UTC               |
+| Application indices               | Excluded                         |
+| Global state                      | Excluded                         |
+| Logstash pipelines                | Included                         |
+| Retention                         | Not configured                   |
+| Ticket reference in snapshot name | No                               |
+
+I have selected a temporary policy name and a daily schedule because the original policy configuration is not available. The intention is to execute it once and remove it after successful validation, not establish a new daily backup process.
+
+## **4. Execute the policy manually**
+
+You don't need to wait until the scheduled time.
+
+```
+PUT /_slm/policy/non-logstash-pipelines-release/_execute
+```
+
+Elasticsearch will return a generated snapshot name similar to:
+
+```
+{
+  "snapshot_name": "non-logstash-pipelines-xxxxxxxxxxxxxxxxxxxxxx"
+}
+```
+
+This follows the same naming pattern as the original snapshot.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic
+
+
+
+## **5. Validate the newly created snapshot**
+
+```
+GET /_cat/snapshots/s3_repo_logstash_pipelines?v&s=end_epoch:desc
+```
+
+Copy the newly generated snapshot name and execute:
+
+```
+GET /_snapshot/s3_repo_logstash_pipelines/<new-snapshot-name>?filter_path=snapshots.snapshot,snapshots.state,snapshots.indices,snapshots.feature_states,snapshots.shards,snapshots.failures
+```
+
+Replace `<new-snapshot-name>` with the actual generated name.
+
+Confirm:
+
+| Validation                      | Expected result                                            |
+| ------------------------------- | ---------------------------------------------------------- |
+| Snapshot state                  | `SUCCESS`                                                  |
+| Index                           | `.logstash` only                                           |
+| Feature state                   | `logstash_management`                                      |
+| Successful shards               | 1                                                          |
+| Failed shards                   | 0                                                          |
+| Pipeline configuration baseline | 65 validated DEV pipelines, assuming no subsequent changes |
+
+The snapshot metadata confirms backup success, but the 65 pipelines must ultimately be verified through the rebuild test.
+
+## **6. Remove the temporary policy**
+
+Once the snapshot is successful, execute:
+
+```
+DELETE /_slm/policy/non-logstash-pipelines-release
+```
+
+**Deleting the SLM policy does not delete the snapshot it has already created.** It prevents further scheduled executions.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elasticsearch API docs (v8)
+
+
+
+This would also explain why the original snapshot can exist without a corresponding policy in your Kibana environment.
+
+## **7. Update GitLab with the new snapshot**
+
+Once the new snapshot is validated, follow Chris's suggested approach.
+
+**Non-LMA DEV**
+
+65 validated Logstash pipelines
+
+**SLM-generated S3 snapshot**
+
+non-logstash-pipelines-unique-suffix
+
+**Startup-Object-Library branch**
+
+Update manifest.json snapshot reference
+
+**Minicluster release template branch**
+
+Update object library version
+
+**Individual DEV environment definition**
+
+Update release template reference and rebuild
+
+**Rebuild validation**
+
+Verify 65 pipelines and existing data ingestion
+
+## **My recommendation for LMA-3785**
+
+- Retain the Batch 10B snapshot as your ticket-specific recovery checkpoint.
+- Create one new release snapshot using the existing naming convention, if the repository owner approves.
+- Do not modify the existing daily system-index policy.
+- Do not delete the original baseline snapshot.
+- Do not perform any further filter synchronisation.
+
+**For now, execute the two read-only APIs in Step 2.** We can establish whether the original snapshot was created using an SLM policy before introducing a new one.
