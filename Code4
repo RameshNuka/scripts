@@ -1,0 +1,90 @@
+Good. This screenshot confirms that **there are no matching Logstash errors in the last 10 minutes of the journal check**.
+
+The two ERROR entries identified in `logstash-plain.log` occurred at approximately 16:23 UTC during startup and relate to the Logstash monitoring API:
+
+```
+GET /_node/pipelines?graph=true
+HTTP 500 - NoMethodError
+```
+
+These are monitoring API errors, not confirmed pipeline processing failures.
+
+## **1. Final validation status – LMA-3785**
+
+| Validation                        | Result               |
+| --------------------------------- | -------------------- |
+| Elasticsearch cluster health      | Green                |
+| Logstash service                  | Active               |
+| Logstash health                   | Green                |
+| Expected pipelines                | 65                   |
+| Loaded pipelines                  | 65                   |
+| Pipeline reload failures          | 0                    |
+| Queued events at last check       | 0                    |
+| Recent pipeline errors in journal | None found           |
+| Filebeat ingestion                | Working              |
+| Auditbeat ingestion               | Working              |
+| Packetbeat ingestion              | Working              |
+| Newly added pipelines             | Available            |
+| Standalone Logstash rebuild       | Completed            |
+| APM version mismatch              | Known DEV limitation |
+
+## **2. One final API check**
+
+Run this on the Logstash EC2 instance to confirm whether the monitoring API error has cleared.
+
+```
+curl --noproxy "$LS_IP" -sS \
+-o /dev/null -w 'HTTP Status: %{http_code}\n' \
+"http://${LS_IP}:9600/_node/pipelines?graph=true"
+```
+
+Expected:
+
+```
+HTTP Status: 200
+```
+
+If it returns 200, the earlier monitoring API issue is no longer reproducible.
+
+## **3. Update to Chris**
+
+Hi Chris, I have rebuilt Logstash separately and completed the validation. All 65 pipelines are loaded successfully, with zero reload failures. Data ingestion is working for Filebeat, Auditbeat and Packetbeat, and both Elasticsearch and Logstash health are green.
+
+The newly added pipelines are available after the rebuild, and no recent pipeline errors were identified.
+
+I will proceed with the final release review and move LMA-3785 to Ready for Deployment once the remaining checks are confirmed.
+
+## **4. Jira ticket update**
+
+Completed the standalone Logstash rebuild and post-deployment validation on the Non-LMA DEV environment.
+
+- All 65 Logstash pipelines are loaded successfully.
+- Newly added pipelines are available following the rebuild.
+- Elasticsearch and Logstash health are green.
+- No pipeline reload failures observed.
+- Data ingestion validated for Filebeat, Auditbeat and Packetbeat.
+- No recent pipeline processing errors identified.
+- Pipelines without active data sources are expected to remain idle in individual DEV environments.
+
+The Elasticsearch/Kibana version mismatch and associated APM package installation issue are known DEV environment limitations and will be addressed as part of the ongoing production upgrade and AMI alignment activities, as discussed with Chris.
+
+Pending final release review, merge and tagging of the updated pipeline configuration for future Non-LMA DEV builds.
+
+## **5. Remaining activities**
+
+- Pipeline synchronisation
+- Snapshot creation
+- Startup object library update
+- Minicluster release template update
+- Standalone Logstash rebuild
+- Pipeline availability validation
+- Data ingestion validation
+- Recent pipeline error check
+- Monitoring graph API recheck
+- Confirm restored snapshot reference and updated routing configuration
+- Obtain acceptance for the two unresolved SQS routing dependencies
+- Merge request review and approval
+- Release tagging
+- Jira closure
+
+**My recommendation:** Do not make any further Logstash configuration changes or rebuild the entire environment now. Complete the remaining release validation and obtain Chris's agreement to move the ticket to **Ready for Deployment**.
