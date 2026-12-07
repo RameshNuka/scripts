@@ -1,0 +1,150 @@
+The post-rebuild validation looks good. Based on your screenshots, **all 65 Logstash pipelines are running, the newly added pipelines are available, and data ingestion into Elasticsearch is working.** Elasticsearch cluster health is also green, as you confirmed.
+
+You have completed most of the validation requested by Chris for LMA-3785.
+
+## **1. Post-rebuild validation results**
+
+Logstash health
+
+# **Green**
+
+Elasticsearch health
+
+# **Green**
+
+Loaded pipelines
+
+# **65/65**
+
+Pipeline reload failures
+
+# **0**
+
+Pipelines that received traffic
+
+# **10**
+
+Queued events at check
+
+# **0**
+
+10 pipelines received data
+
+55 without data
+
+Having 55 pipelines without data is acceptable for your individual Non-LMA DEV stack, provided their respective data sources are not enabled.
+
+## **2. Data ingestion validation**
+
+Your Elasticsearch query confirms the following recent documents.
+
+## **Documents in the last 15 minutes**
+
+filebeat-non-000001
+
+4,501
+
+auditbeat-non-000001
+
+4,152
+
+packetbeat-non-000001
+
+3,042
+
+Total recent documents
+
+# **11,695**
+
+This confirms that recent events are available in Elasticsearch following the rebuild, with Logstash also reporting successful event processing.
+
+Metricbeat and Winlogbeat ingestion have not been demonstrated in this particular query result, but that is not necessarily a blocker.
+
+## **3. Newly added pipelines validation**
+
+All the expected pipelines are visible in both the Logstash runtime and the Elasticsearch centrally managed pipeline configuration.
+
+| Pipeline                       | Status   |
+| ------------------------------ | -------- |
+| beats-cds-logs                 | Verified |
+| beats-power-bi                 | Verified |
+| sqs-aws-glue-logs              | Verified |
+| sqs-aws-fsx                    | Verified |
+| sqs-aws-eks-control-plane-logs | Verified |
+| sqs-aws-guardduty-logs         | Verified |
+| sqs-common-integration-output  | Verified |
+| beats-filebeat                 | Verified |
+| sqs-input                      | Verified |
+
+**Your pipeline changes have been retained after the rebuild.** The exact snapshot used and the internal routing changes still need final confirmation before releasing the configuration to other DEV builds.
+
+## **4. Errors identified in Logstash logs**
+
+I can see three types of messages in your screenshots.
+
+| Message                                                     | Assessment                     |
+| ----------------------------------------------------------- | ------------------------------ |
+| Grok regular expression warnings                            | Non-fatal warnings             |
+| Deprecated `source` and `destination` settings              | Non-fatal deprecation warnings |
+| HTTP 500 – `NoMethodError` on `/_node/pipelines?graph=true` | Requires final verification    |
+
+The HTTP 500 error occurred around Logstash startup at 16:23 UTC. Subsequent pipeline API requests were successful, so this may be a temporary startup-related monitoring API error rather than a pipeline processing failure.
+
+Your earlier grep command also matches words such as `ERROR` and `FATAL` inside Grok expressions, even when the actual log entry is not an error.
+
+### **Execute this command on the Logstash EC2 instance**
+
+This will extract actual ERROR and FATAL log entries.
+
+```
+grep -E '^\[[^]]+\]\[(ERROR|FATAL)[[:space:]]*\]' \
+/var/log/logstash/logstash-plain.log \
+| cut -c1-350 | tail -30
+```
+
+Also check recent errors:
+
+```
+journalctl -u logstash \
+--since "10 minutes ago" \
+--no-pager \
+| grep -Ei '\[(ERROR|FATAL)[[:space:]]*\]|address was unavailable|Could not index|Pipeline error'
+```
+
+If there are no recurring errors, no pipeline failures and data continues to flow, you can document the startup warnings separately.
+
+## **5. Final pending activities**
+
+| Activity                                 | Status               |
+| ---------------------------------------- | -------------------- |
+| PROD and DEV pipeline comparison         | Completed            |
+| Pipeline synchronisation                 | Completed            |
+| New Logstash snapshot creation           | Completed            |
+| Startup object library update            | Completed            |
+| Release template branch update           | Completed            |
+| Logstash standalone rebuild              | Completed            |
+| Pipeline availability validation         | Completed            |
+| Data ingestion validation                | Completed            |
+| Elasticsearch health validation          | Completed            |
+| Final recurring error check              | Pending              |
+| Confirm new snapshot restore and routing | Pending confirmation |
+| Agreement on unresolved SQS routes       | Pending              |
+| Merge requests and release tagging       | Pending              |
+
+The Elasticsearch/Kibana version mismatch can remain a known DEV environment limitation, as confirmed by Chris.
+
+## **6. Update to send to Chris**
+
+Hi Chris, I have rebuilt Logstash separately and completed the post-rebuild validation. All 65 pipelines are loaded successfully, including the newly added pipelines, with zero reload failures and no queued events at the time of validation.
+
+Data ingestion is working for Filebeat, Auditbeat and Packetbeat, and both Elasticsearch and Logstash health are green.
+
+I'm completing the final log error and snapshot restore checks before moving LMA-3785 to Ready for Deployment.
+
+## **7. Can we move the ticket to Ready for Deployment?**
+
+Yes, once the remaining validation checks are successful and the two previously identified unresolved SQS routes are documented and accepted by the team.
+
+**No further pipeline filter comparison, version alignment, snapshot creation or environment rebuild is required at this stage**, unless the final checks identify an actual issue.
+
+The next main activity is to get the changes reviewed, merged and tagged so that future individual DEV builds can use the updated Logstash pipeline snapshot.
