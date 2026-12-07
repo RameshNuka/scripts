@@ -1,0 +1,271 @@
+Now that Logstash has been rebuilt successfully, we need to complete the **post-rebuild validation for LMA-3785**, as suggested by Chris.
+
+The main objective is to confirm that the updated Logstash pipelines are restored automatically from the new snapshot, loaded successfully and processing data in your individual Non-LMA DEV environment.
+
+There is no need to repeat the PROD versus DEV filter comparison or resolve the existing Elasticsearch/Kibana version mismatch at this stage.
+
+## **Step 1: Check Logstash service status**
+
+**Where to run:** AWS → EC2 → Your Logstash instance → Session Manager.
+
+```
+sudo su -
+```
+
+```
+systemctl status logstash --no-pager
+```
+
+Expected result:
+
+```
+Active: active (running)
+```
+
+Also check when Logstash was started, to confirm that you are validating the rebuilt instance.
+
+```
+systemctl show logstash \
+-p ActiveEnterTimestamp \
+-p MainPID
+```
+
+## **Step 2: Check the total running pipelines**
+
+Run the following on your Logstash EC2 instance.
+
+```
+LS_IP=$(hostname -I | awk '{print $1}')
+
+echo "$LS_IP"
+```
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/pipelines" \
+| jq '.pipelines | length'
+```
+
+**Expected result: 65 pipelines.**
+
+This is the same count we validated before the rebuild, following Batch 10B.
+
+## **Step 3: Validate Logstash health and pipeline errors**
+
+Run on the **Logstash EC2 instance**.
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq '{
+  status: .status,
+  total_pipelines: (.pipelines | length),
+  pipelines_with_traffic: (
+    [.pipelines[] | select(.events.in > 0)] | length
+  ),
+  pipelines_without_traffic: (
+    [.pipelines[] | select(.events.in == 0)] | length
+  ),
+  queued_events: (
+    [.pipelines[] | (.queue.events_count // 0)] | add
+  ),
+  reload_failures: (
+    [.pipelines[] | (.reloads.failures // 0)] | add
+  )
+}'
+```
+
+Expected results:
+
+| Parameter                 | Expected result                             |
+| ------------------------- | ------------------------------------------- |
+| Status                    | green                                       |
+| Total pipelines           | 65                                          |
+| Pipelines with traffic    | Greater than 0                              |
+| Pipelines without traffic | Acceptable in DEV                           |
+| Queued events             | Zero or low and not continuously increasing |
+| Reload failures           | 0                                           |
+
+Previously, we validated 13 pipelines with traffic and 52 without traffic. We do not necessarily need the same traffic distribution after rebuilding.
+
+## **Step 4: Validate the newly added pipelines**
+
+Run on the Logstash EC2 instance.
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/pipelines" \
+| jq -r '.pipelines | keys[]' \
+| grep -E '^(beats-cds-logs|beats-power-bi|sqs-aws-glue-logs|sqs-aws-fsx|sqs-aws-eks-control-plane-logs|sqs-aws-guardduty-logs|sqs-common-integration-output|beats-filebeat|sqs-input)$'
+```
+
+All nine pipeline IDs should appear:
+
+- `beats-cds-logs`
+- `beats-power-bi`
+- `sqs-aws-glue-logs`
+- `sqs-aws-fsx`
+- `sqs-aws-eks-control-plane-logs`
+- `sqs-aws-guardduty-logs`
+- `sqs-common-integration-output`
+- `beats-filebeat`
+- `sqs-input`
+
+This confirms that the expected pipelines are loaded into the Logstash runtime. The Logstash monitoring APIs expose runtime pipeline information separately from the configurations stored in Elasticsearch.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+## **Step 5: Check for errors after today's rebuild**
+
+```
+journalctl -u logstash \
+--since "$(systemctl show logstash -p ActiveEnterTimestamp --value)" \
+--no-pager | grep -Ei 'ERROR|FATAL|exception|failed'
+```
+
+Also check the Logstash application logs from today's date:
+
+```
+grep "$(date +%F)" \
+/var/log/logstash/logstash-plain.log \
+| grep -Ei 'ERROR|FATAL|Pipeline error|address was unavailable|Could not index|exception' \
+| tail -50
+```
+
+Check whether there are any recurring errors after the latest service startup.
+
+Particularly look for pipeline compilation failures, Elasticsearch connectivity errors, authentication failures, missing pipeline addresses and indexing failures.
+
+Earlier startup errors that have recovered should be distinguished from ongoing errors.
+
+## **Step 6: Validate live data processing**
+
+Run on the Logstash EC2 instance.
+
+```
+curl --noproxy "$LS_IP" -fsS \
+"http://${LS_IP}:9600/_node/stats/pipelines" \
+| jq -r '
+["PIPELINE","EVENTS_IN","EVENTS_OUT","QUEUED"],
+(.pipelines | to_entries[] |
+select(.value.events.in > 0) |
+[
+  .key,
+  .value.events.in,
+  .value.events.out,
+  (.value.queue.events_count // 0)
+]) | @tsv' | column -t
+```
+
+Run the same command again after approximately one minute and confirm that event counters are increasing for active pipelines.
+
+Input and output counts do not necessarily need to match because filters can drop, clone or split events.
+
+## **Step 7: Validate restored configurations in Kibana**
+
+Go to **your DEV Kibana → Dev Tools**.
+
+```
+GET /_logstash/pipeline/beats-cds-logs,beats-power-bi,sqs-aws-glue-logs,sqs-aws-fsx,sqs-aws-eks-control-plane-logs,sqs-aws-guardduty-logs,sqs-common-integration-output
+```
+
+Also execute:
+
+```
+GET /_logstash/pipeline/beats-filebeat,sqs-input
+```
+
+Confirm the routing changes implemented in Batch 10B are present.
+
+| Source pipeline  | Expected routing    |
+| ---------------- | ------------------- |
+| `beats-filebeat` | `beats-cds-logs`    |
+| `beats-filebeat` | `beats-power-bi`    |
+| `sqs-input`      | `sqs-aws-glue-logs` |
+| `sqs-input`      | `sqs-aws-fsx`       |
+
+Also check the Jenkins or deployment logs for the new snapshot name configured in `files/Snapshots/Dev/manifest.json` and a successful restore response.
+
+This is important because having 65 pipelines running alone does not prove that the new snapshot was used rather than an existing configuration.
+
+## **Step 8: Validate data ingestion in Elasticsearch**
+
+Run in Kibana Dev Tools.
+
+```
+GET /filebeat-*,metricbeat-*,auditbeat-*,packetbeat-*,winlogbeat-*/_search?ignore_unavailable=true
+{
+  "size": 0,
+  "track_total_hits": true,
+  "query": {
+    "range": {
+      "@timestamp": {
+        "gte": "now-15m",
+        "lte": "now"
+      }
+    }
+  },
+  "aggs": {
+    "events_by_index": {
+      "terms": {
+        "field": "_index",
+        "size": 50
+      }
+    }
+  }
+}
+```
+
+Expected: recent documents in the available DEV/NON indices for Filebeat, Metricbeat, Auditbeat and Packetbeat.
+
+It is acceptable for Winlogbeat, SQS and application-specific pipelines to have no data if the corresponding sources are not enabled in your individual DEV build.
+
+## **Step 9: Check Elasticsearch index health**
+
+```
+GET /_cat/indices/filebeat-*,metricbeat-*,auditbeat-*,packetbeat-*,winlogbeat-*?v&h=health,index,docs.count,store.size&s=index
+```
+
+```
+GET /_cluster/health
+```
+
+Elasticsearch yellow status is acceptable for your single-node DEV environment, provided there are no unassigned primary shards and the yellow status is attributable to unassigned replicas.
+
+## **Step 10: Final acceptance checklist**
+
+## **LMA-3785 – Rebuild validation**
+
+1/11
+
+Logstash standalone rebuild succeeded
+
+Logstash service active and running
+
+All 65 expected pipelines loaded
+
+Updated snapshot restoration confirmed
+
+Batch 10B routing changes retained
+
+No ongoing pipeline errors
+
+Zero pipeline reload failures
+
+Live Logstash event processing confirmed
+
+Recent Elasticsearch data ingestion confirmed
+
+Existing unresolved SQS routes documented
+
+Known Elastic version mismatch documented
+
+The two previously identified unresolved SQS routes (`sqs-threat-intel-abuse-misp` and `sqs-ip-list`) should remain documented as known exceptions and agreed with the team before release, since they could block processing when those data sources are enabled.
+
+**For now, execute Steps 1–8 and share the outputs, particularly Steps 3, 5, 6 and 8.** If those validations are successful and the remaining exceptions are accepted, you can move LMA-3785 to **Ready for Deployment**, subject to the team's release approval.
+
+No further filter comparison, snapshot creation or full environment rebuild is required unless these checks identify an issue.
