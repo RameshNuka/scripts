@@ -1,0 +1,46 @@
+From the screenshot, Logstash was not deployed as part of today's rebuild, based on the visible deployment history.
+1. Current deployment status
+Component	Deployment status
+Kibana – ramesh	Succeeded
+Elasticsearch – ramesh	Failed
+Logstash – ramesh	Not visible
+
+The Elasticsearch deployment failure appears to have prevented the subsequent Logstash deployment. Confirm this in the Jenkins console.
+
+As per Chris's suggestion, we should now deploy only the Logstash block, rather than rebuilding the entire environment.
+2. Before deploying Logstash
+First, go to your DEV Kibana → Dev Tools and confirm that the updated pipeline snapshot has been restored.
+GET /_logstash/pipeline
+
+
+Also execute:
+GET /_logstash/pipeline/beats-cds-logs,beats-power-bi,sqs-aws-glue-logs,sqs-aws-fsx,sqs-aws-eks-control-plane-logs,sqs-aws-guardduty-logs,sqs-common-integration-output
+
+
+If the updated pipelines are available, proceed with the standalone Logstash deployment. If they are missing, investigate the snapshot restoration before proceeding.
+3. Deploy only Logstash through Jenkins
+Go to your existing IACX deployment Jenkins job → Build with Parameters.
+
+Use the same environment definition and release template branch used for LMA-3785.
+
+Select only the block corresponding to Logstash, if the job provides component or block selection.
+
+Do not select Elasticsearch, Kibana or APM Server.
+
+Share the Jenkins Build with Parameters screenshot before triggering the build. I can identify which parameters and block you need to select, as the exact Jenkins parameter names are not yet confirmed.
+4. Remaining activities
+Activity	Status
+Logstash pipeline synchronisation	Completed
+Snapshot creation	Completed
+Startup Object Library changes	Completed
+Release template changes	Completed
+Elastic version mismatch	Deferred
+Verify updated snapshot restoration	Pending
+Standalone Logstash deployment	Pending
+Validate 65 running pipelines	Pending
+Validate pipeline errors	Pending
+Validate live data ingestion	Pending
+Merge request review	Pending
+Jira Ready for Deployment	Pending
+
+No further pipeline configuration changes or version alignment are required at this stage. Our immediate objective is to validate that the updated pipeline snapshot works with the DEV build, while documenting the known version mismatch and existing routing exceptions.
