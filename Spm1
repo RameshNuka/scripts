@@ -1,0 +1,114 @@
+This screenshot confirms our initial analysis for **LMA-3799**. The existing BatchMetrics fields are successfully parsed, but the six additional fields are not visible as individual fields in Kibana.
+
+## **1. Before-change validation**
+
+For the batch `SGExternalUCClaimProcessingBatch`:
+
+| Required field                   | Current status |
+| -------------------------------- | -------------- |
+| `batch.name`                     | Available      |
+| `batch.run_date`                 | Available      |
+| `batch.mismatch_files_indicator` | Missing        |
+| `batch.no_of_days_for_alert`     | Missing        |
+| `batch.expected_input_files`     | Missing        |
+| `batch.actual_input_files`       | Missing        |
+| `batch.expected_output_files`    | Missing        |
+| `batch.actual_output_files`      | Missing        |
+
+The existing fields such as `batch.records_intake`, `batch.records_processed`, `batch.chunk_size` and `batch.maximum_streams` are also populated correctly.
+
+Keep this screenshot as before-change evidence for Jira.
+
+## **2. Verify the original message**
+
+In the same expanded document, replace `batch` in the field search box with `message`.
+
+Confirm that the original JSON contains these values:
+
+```
+"expected_input_files": "0",
+"expected_output_files": "1..n",
+"actual_input_files": 0,
+"actual_output_files": 1,
+"mismatch_files_indicator": "N",
+"no_of_days_for_alert": 10
+```
+
+These are the expected values based on the previously supplied sample log. This will establish that the fields are received from the source but are not extracted by the existing Logstash filter.
+
+## **3. Check the Elasticsearch mappings**
+
+Go to **Non-LMA → Dev Tools** and execute:
+
+```
+GET filebeat-*/_field_caps?fields=batch.*
+```
+
+Also execute:
+
+```
+GET filebeat-*/_search
+{
+  "size": 1,
+  "_source": ["batch", "event", "message"],
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "term": {
+            "batch.name": "SGExternalUCClaimProcessingBatch"
+          }
+        },
+        {
+          "term": {
+            "event.action": "batch_completed"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+We need the `_index` name from this response to identify the corresponding index template.
+
+## **4. Logstash changes required**
+
+Once the mappings are validated, add the following six lines to the existing `rename` block in `beats-spm-logs`, immediately after line 98.
+
+```
+"[doc][mismatch_files_indicator]" => "[batch][mismatch_files_indicator]"
+"[doc][no_of_days_for_alert]"     => "[batch][no_of_days_for_alert]"
+"[doc][expected_input_files]"    => "[batch][expected_input_files]"
+"[doc][actual_input_files]"      => "[batch][actual_input_files]"
+"[doc][expected_output_files]"   => "[batch][expected_output_files]"
+"[doc][actual_output_files]"     => "[batch][actual_output_files]"
+```
+
+No other filter changes are currently identified as necessary.
+
+## **5. Current progress**
+
+Requirement analysis
+
+Sample log analysis
+
+Existing Logstash pipeline review
+
+Baseline log ingestion
+
+Before-change parsed field validation
+
+Raw message verification
+
+Elasticsearch mapping validation
+
+Logstash configuration update
+
+Re-ingestion of sample logs
+
+AC1 – Regression validation
+
+AC2 – Additional field validation
+
+**Next action:** Share the `message` field screenshot and the two Dev Tools API outputs. After that, we can determine whether an index template change is required and proceed with the Logstash deployment in Non-LMA.
