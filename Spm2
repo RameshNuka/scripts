@@ -1,0 +1,96 @@
+This screenshot confirms that **all 19 documents have been successfully re-ingested after the Logstash pipeline changes** in Non-LMA.
+
+The new file is `BatchMetrics_2026_09_21_1.log`, and the document count matches the original ingestion.
+
+## **1. Before and after comparison**
+
+| Validation                    | Before change    | After change      |
+| ----------------------------- | ---------------- | ----------------- |
+| Documents ingested            | 19               | 19                |
+| Existing BatchMetrics parsing | Working          | Working           |
+| `batch.name`                  | Available        | Available         |
+| `batch.run_date`              | Available        | Available         |
+| Six additional fields         | Missing          | Available         |
+| Expected file count `1..n`    | Raw message only | Parsed as keyword |
+| Document count comparison     | 19               | 19                |
+
+Before change
+
+# **19**
+
+Documents ingested
+
+After change
+
+# **19**
+
+Documents ingested
+
+## **2. Acceptance criteria status**
+
+| Acceptance criteria                                                 | Status                      |
+| ------------------------------------------------------------------- | --------------------------- |
+| AC1 – Existing BatchMetrics ingestion continues without disruption  | Sample regression passed    |
+| AC2 – Additional fields successfully parsed and available in Kibana | Passed for validated sample |
+
+## **3. Complete the final two checks**
+
+### **Check 1 – Parsing failures**
+
+Run the below KQL in Discover:
+
+```
+log.file.path: "/opt/ibm/spm/logs/BatchMetrics_2026_09_21_1.log" AND
+tags: ("_jsonparsefailure" OR "_dateparsefailure" OR "_mutate_error" OR "_grokparsefailure")
+```
+
+Expected result: **0 documents**.
+
+Also confirm there are no related indexing errors in Logstash logs.
+
+### **Check 2 – Field mapping validation**
+
+Run in Dev Tools:
+
+```
+GET filebeat-non-000001/_field_caps?fields=batch.*files*,batch.no_of_days_for_alert,batch.name,batch.run_date
+```
+
+Confirm the following datatypes:
+
+| Field                            | Expected type   |
+| -------------------------------- | --------------- |
+| `batch.actual_input_files`       | long            |
+| `batch.actual_output_files`      | long            |
+| `batch.expected_input_files`     | keyword         |
+| `batch.expected_output_files`    | keyword         |
+| `batch.mismatch_files_indicator` | keyword         |
+| `batch.no_of_days_for_alert`     | integer or long |
+| `batch.name`                     | keyword         |
+| `batch.run_date`                 | date            |
+
+Also confirm that the applicable index template supports these mappings after rollover, as this has not yet been verified.
+
+## **4. Jira update – LMA-3799**
+
+Implemented the required changes in the existing SPM BatchMetrics Logstash pipeline in Non-LMA.
+
+Successfully re-ingested the supplied sample logs and validated all eight required fields in Kibana. Regression testing confirmed that all 19 sample documents were successfully ingested before and after the changes, with existing BatchMetrics parsing continuing to operate as expected.
+
+Final mapping and error validation to be completed before progressing to Code Merge.
+
+## **5. Evidence to attach to Jira**
+
+- Before-change ingestion – 19 documents.
+- Before-change screenshot showing missing additional fields.
+- Raw JSON containing the additional fields.
+- Updated Logstash configuration showing six rename statements.
+- After-change screenshot showing all eight fields.
+- After-change ingestion – 19 documents.
+- Parsing failure validation.
+- Elasticsearch mapping and template validation.
+- Code merge reference.
+
+**Once the remaining checks are successful, you can prepare LMA-3799 for Code Merge and start working on LMA-3756 – SPM Batch file mismatch alerting.**
+
+No further Logstash parsing changes appear necessary based on the current test results.
