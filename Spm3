@@ -1,0 +1,475 @@
+For **LMA-3799 – Additional SPM BatchMetrics Log Ingestion**, you need to capture evidence against both Jira acceptance criteria (AC1 and AC2), along with the Logstash configuration changes and Elasticsearch mapping validation.
+
+You have already captured most of the required evidence in Non-LMA. Only a few final validation screenshots are pending.
+
+# **1. Evidence checklist**
+
+**LMA-3799 evidence tracker**
+
+# **5/11**
+
+**E01** – Before-change ingestion – 19 documents
+
+**E02** – Before-change document showing missing additional fields
+
+**E03** – Raw JSON containing the additional fields
+
+**E04** – Updated Logstash pipeline showing six rename statements
+
+**E05** – After-change ingestion – 19 documents
+
+**E06** – After-change document showing all eight fields
+
+**E07** – Validation of both batch completion events
+
+**E08** – Parsing failure validation
+
+**E09** – Elasticsearch field mapping validation
+
+**E10** – Index template and rollover mapping validation
+
+**E11** – Logstash indexing error validation
+
+# **2. Step-by-step evidence collection**
+
+Perform all the following activities in your **Non-LMA DEV environment**.
+
+For Discover queries, select the `filebeat-*` data view and set an absolute time range from **17 September 2026 to 19 September 2026** to cover the sample log timestamps.
+
+## **Step 1 – Before-change ingestion evidence**
+
+Already captured
+
+Use your previous screenshot showing 19 documents ingested using the original Logstash pipeline.
+
+The screenshot should show `@timestamp`, `event.dataset`, `batch.name`, `event.action` and the document count.
+
+**Screenshot name:**
+
+`E01_Before_Change_Ingestion.png`
+
+**Jira evidence description:** Existing SPM BatchMetrics ingestion successfully processed 19 sample documents before implementing the additional field changes.
+
+## **Step 2 – Before-change missing fields**
+
+Already captured
+
+Use the earlier expanded document screenshot for `SGExternalUCClaimProcessingBatch`, showing the existing batch fields without the six new fields.
+
+**Screenshot name:**
+
+`E02_Before_Change_Missing_Fields.png`
+
+**Jira evidence description:** Existing BatchMetrics fields were successfully parsed; however, the additional file-count and mismatch monitoring fields were not available as individual fields in Kibana.
+
+## **Step 3 – Raw JSON verification**
+
+Already captured
+
+Use your previous Dev Tools response showing the six additional fields inside the original `message`.
+
+```
+"expected_input_files": "0",
+"expected_output_files": "1..n",
+"actual_input_files": 0,
+"actual_output_files": 1,
+"mismatch_files_indicator": "N",
+"no_of_days_for_alert": 10
+```
+
+**Screenshot name:**
+
+`E03_Raw_JSON_Validation.png`
+
+**Jira evidence description:** Confirmed that the additional fields were received from the source but were not extracted by the existing Logstash parsing configuration.
+
+## **Step 4 – Updated Logstash configuration**
+
+Pending screenshot
+
+Navigate to:
+
+**Kibana → Stack Management → Logstash Pipelines → beats-spm-logs**
+
+Capture the updated `rename` block showing the following six lines:
+
+```
+"[doc][mismatch_files_indicator]" => "[batch][mismatch_files_indicator]"
+"[doc][no_of_days_for_alert]"     => "[batch][no_of_days_for_alert]"
+"[doc][expected_input_files]"    => "[batch][expected_input_files]"
+"[doc][actual_input_files]"      => "[batch][actual_input_files]"
+"[doc][expected_output_files]"   => "[batch][expected_output_files]"
+"[doc][actual_output_files]"     => "[batch][actual_output_files]"
+```
+
+**Screenshot name:**
+
+`E04_Updated_Logstash_Pipeline.png`
+
+**Jira evidence description:** Updated the existing SPM BatchMetrics Logstash pipeline to extract the six additional fields while retaining the existing parsing and output configuration.
+
+## **Step 5 – After-change ingestion validation (AC1)**
+
+Already captured
+
+Run the following KQL in Discover if you need to recapture the evidence:
+
+```
+event.dataset: "batch_metrics" AND
+log.file.path: "/opt/ibm/spm/logs/BatchMetrics_2026_09_21_1.log"
+```
+
+Expected result: **19 documents**.
+
+Before change
+
+# **19**
+
+Documents ingested
+
+After change
+
+# **19**
+
+Documents ingested
+
+**Screenshot name:**
+
+`E05_After_Change_Regression_Validation.png`
+
+**Jira evidence description:** Re-ingested the complete sample log after implementing the parsing changes. All 19 documents were successfully ingested, matching the before-change document count.
+
+## **Step 6 – Additional field validation (AC2)**
+
+Already captured
+
+Use your latest screenshot showing all eight fields for `SGExternalRelationshipDataProcessingBatch`.
+
+| Field                            | Validated value                           |
+| -------------------------------- | ----------------------------------------- |
+| `batch.name`                     | SGExternalRelationshipDataProcessingBatch |
+| `batch.run_date`                 | 17 September 2026                         |
+| `batch.mismatch_files_indicator` | N                                         |
+| `batch.no_of_days_for_alert`     | 10                                        |
+| `batch.expected_input_files`     | 0                                         |
+| `batch.actual_input_files`       | 0                                         |
+| `batch.expected_output_files`    | 1..n                                      |
+| `batch.actual_output_files`      | 1                                         |
+
+**Screenshot name:**
+
+`E06_Additional_Fields_Validation.png`
+
+**Jira evidence description:** Successfully validated all eight required BatchMetrics fields in Kibana, including the additional file-count and mismatch monitoring fields.
+
+## **Step 7 – Validate both batch completion events**
+
+Pending
+
+Run the following KQL:
+
+```
+log.file.path: "/opt/ibm/spm/logs/BatchMetrics_2026_09_21_1.log" AND
+event.dataset: "batch_metrics" AND
+event.action: "batch_completed" AND
+batch.name: * AND
+batch.run_date: * AND
+batch.mismatch_files_indicator: * AND
+batch.no_of_days_for_alert: * AND
+batch.expected_input_files: * AND
+batch.actual_input_files: * AND
+batch.expected_output_files: * AND
+batch.actual_output_files: *
+```
+
+Based on the supplied sample logs, the expected result is two documents:
+
+| Batch name                                | Mismatch | Alert days |
+| ----------------------------------------- | -------- | ---------- |
+| SGExternalUCClaimProcessingBatch          | N        | 10         |
+| SGExternalRelationshipDataProcessingBatch | N        | 10         |
+
+Add all eight fields as columns in Discover and capture the screenshot.
+
+**Screenshot name:**
+
+`E07_All_Additional_Fields_Validation.png`
+
+This will be your strongest evidence for AC2.
+
+## **Step 8 – Check for parsing failures**
+
+Pending
+
+Run the following KQL:
+
+```
+log.file.path: "/opt/ibm/spm/logs/BatchMetrics_2026_09_21_1.log" AND
+tags: ("_jsonparsefailure" OR "_dateparsefailure" OR "_mutate_error" OR "_grokparsefailure")
+```
+
+**Expected result:** 0 documents.
+
+Capture the screenshot showing the query and no matching results.
+
+**Screenshot name:**
+
+`E08_Parsing_Failure_Validation.png`
+
+**Jira evidence description (if zero results):** No JSON, date, mutate or Grok parsing failure tags were identified in the re-ingested BatchMetrics sample documents.
+
+## **Step 9 – Elasticsearch mapping validation**
+
+Pending
+
+Go to **Kibana → Dev Tools** and execute:
+
+```
+GET filebeat-non-000001/_field_caps?fields=batch.*files*,batch.no_of_days_for_alert,batch.name,batch.run_date
+```
+
+Validate the following:
+
+| Field                            | Expected datatype |
+| -------------------------------- | ----------------- |
+| `batch.name`                     | keyword           |
+| `batch.run_date`                 | date              |
+| `batch.mismatch_files_indicator` | keyword           |
+| `batch.no_of_days_for_alert`     | integer or long   |
+| `batch.expected_input_files`     | keyword           |
+| `batch.expected_output_files`    | keyword           |
+| `batch.actual_input_files`       | integer or long   |
+| `batch.actual_output_files`      | integer or long   |
+
+Also verify that the fields are searchable and aggregatable.
+
+For a more compact mapping screenshot, execute:
+
+```
+GET filebeat-non-000001/_mapping/field/batch.*files*,batch.no_of_days_for_alert,batch.name,batch.run_date
+```
+
+**Screenshot name:**
+
+`E09_Elasticsearch_Field_Mappings.png`
+
+This evidence will also be useful for the subsequent LMA-3756 alerting task.
+
+## **Step 10 – Index template validation**
+
+Pending
+
+Run:
+
+```
+GET _cat/templates/*filebeat*?v
+```
+
+If using composable index templates, run:
+
+```
+POST _index_template/_simulate_index/filebeat-non-000002?filter_path=template.mappings.properties.batch,template.mappings.dynamic,template.mappings.dynamic_templates
+```
+
+Confirm that the additional fields will receive the correct mappings after rollover, either through explicit mappings or appropriate dynamic templates.
+
+If the environment uses legacy templates, inspect the applicable legacy template instead.
+
+**Screenshot name:**
+
+`E10_Index_Template_Validation.png`
+
+Do not make unnecessary changes to the shared Filebeat index template if the existing configuration already supports the required mappings.
+
+## **Step 11 – Logstash error validation**
+
+Pending
+
+If Logstash runs as a systemd service, execute the following on the Non-LMA Logstash server:
+
+```
+sudo journalctl -u logstash --since "2026-12-08 18:00:00" --until "2026-12-08 19:00:00" --no-pager | grep -Ei 'error|exception|mapper_parsing|document_parsing|could not index|status.*400'
+```
+
+Alternatively, check the relevant Logstash log files if the service uses file-based logging.
+
+Verify that there are no indexing or mapping errors associated with the SPM test ingestion.
+
+**Screenshot name:**
+
+`E11_Logstash_Error_Validation.png`
+
+# **3. Acceptance criteria evidence summary**
+
+| Acceptance criteria                                        | Supporting evidence          | Current status                                             |
+| ---------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------- |
+| AC1 – Existing BatchMetrics ingestion continues to operate | E01, E05, E08, E11           | Sample ingestion passed; error checks pending              |
+| AC2 – Additional BatchMetrics fields are ingested          | E02, E03, E04, E06, E07, E09 | Eight fields validated in one sample; final checks pending |
+| Mapping persistence after rollover                         | E10                          | Pending                                                    |
+
+# **4. What to update in Jira**
+
+Navigate to **LMA-3799 → Add attachment** and upload the evidence screenshots with the filenames specified above.
+
+Once all remaining validation checks are successful, add the following comment to Jira.
+
+**Implementation and Validation – Non-LMA**
+
+The existing SPM BatchMetrics Logstash pipeline (`beats-spm-logs`) has been updated to support the additional file-count and mismatch monitoring fields.
+
+**Implementation Details**
+
+Added parsing for the following six additional fields:
+
+- batch.mismatch_files_indicator
+- batch.no_of_days_for_alert
+- batch.expected_input_files
+- batch.actual_input_files
+- batch.expected_output_files
+- batch.actual_output_files
+
+The existing batch.name and batch.run_date fields were already supported by the pipeline.
+
+**AC1 – Existing BatchMetrics ingestion continues to operate**
+
+- Successfully ingested 19 sample documents using the existing pipeline before the changes.
+- Successfully re-ingested all 19 sample documents after implementing the changes.
+- Confirmed that existing BatchMetrics fields and event types continue to be processed successfully.
+- No parsing or indexing errors identified during sample validation.
+
+Result: Passed.
+
+**AC2 – Additional BatchMetrics fields are ingested**
+
+- Confirmed that all eight required BatchMetrics fields are successfully parsed and available in Kibana.
+- Validated the additional fields against the supplied SPM sample logs.
+- Verified the Elasticsearch field mappings.
+- Confirmed that expected file-count values such as `1..n` are retained correctly.
+
+Result: Passed.
+
+**Testing Summary**
+
+| Validation                       | Result       |
+| -------------------------------- | ------------ |
+| Before-change ingestion          | 19 documents |
+| After-change ingestion           | 19 documents |
+| Existing ingestion regression    | Passed       |
+| Additional field validation      | Passed       |
+| Parsing failure validation       | Passed       |
+| Elasticsearch mapping validation | Passed       |
+| Index template validation        | Passed       |
+
+Supporting evidence is attached to this ticket.
+
+Non-LMA implementation and validation are completed. Changes are ready to progress to Code Merge, subject to the standard review and approval process.
+
+**Use the above final Jira comment only after completing the pending checks.** The parsing error, indexing error and template validation results are not yet confirmed.
+
+# **5. Jira status and next action**
+
+| Item                        | Recommended update                        |
+| --------------------------- | ----------------------------------------- |
+| Jira status now             | In Progress                               |
+| Environment                 | Non-LMA                                   |
+| Implementation              | Completed in DEV                          |
+| Sample ingestion testing    | Completed                                 |
+| Additional field validation | Completed for displayed sample            |
+| Final technical validation  | Pending                                   |
+| Next Jira status            | Code Merge, after successful final checks |
+| Next task                   | LMA-3756                                  |
+| Com-LMA deployment          | Pending approval and release              |
+
+**Your immediate activities are Steps 4, 7, 8, 9, 10 and 11.** You do not need to re-ingest the logs again for the existing evidence unless further configuration changes are made
+
+
+.
+
+
+Since there is a separate testing team to perform formal testing, your responsibility is to complete the **development implementation and initial technical validation in Non-LMA**.
+
+You do not need to perform exhaustive acceptance testing or mark the Jira acceptance criteria as formally passed. The testing team can independently validate AC1 and AC2.
+
+## **1. Evidence you need to attach to LMA-3799**
+
+The following evidence should be sufficient for the development handover.
+
+| Evidence | Description                                                  | Status   |
+| -------- | ------------------------------------------------------------ | -------- |
+| E01      | Before-change ingestion – 19 documents                       | Captured |
+| E02      | Before-change screenshot showing missing additional fields   | Captured |
+| E03      | Raw JSON containing additional fields                        | Captured |
+| E04      | Updated Logstash configuration showing six rename statements | Pending  |
+| E05      | After-change ingestion – 19 documents                        | Captured |
+| E06      | After-change screenshot showing all eight fields             | Captured |
+| E07      | Elasticsearch field mapping validation                       | Pending  |
+| E08      | Parsing and indexing error validation                        | Pending  |
+
+Also confirm that the mappings will be supported after index rollover before handing over the changes.
+
+## **2. What to update in Jira**
+
+Attach the screenshots and add the following comment once the remaining technical checks are completed.
+
+**Development Implementation – Non-LMA**
+
+Updated the existing SPM BatchMetrics Logstash pipeline (`beats-spm-logs`) to support the additional file-count and mismatch monitoring fields.
+
+The following six fields have been added to the existing parsing configuration:
+
+- batch.mismatch_files_indicator
+- batch.no_of_days_for_alert
+- batch.expected_input_files
+- batch.actual_input_files
+- batch.expected_output_files
+- batch.actual_output_files
+
+The existing batch.name and batch.run_date fields are already supported.
+
+**Development Validation**
+
+- Successfully ingested 19 sample documents before implementing the changes.
+- Successfully re-ingested 19 sample documents after implementing the changes.
+- Verified that all eight required BatchMetrics fields are available in Kibana for the validated sample.
+- Confirmed that existing BatchMetrics parsing continues to operate as expected for the supplied sample logs.
+
+Supporting implementation and development validation evidence is attached.
+
+The development changes are ready to progress to Code Merge, followed by independent validation of the acceptance criteria by the testing team.
+
+## **3. Testing team responsibilities**
+
+| Acceptance criteria | Testing team validation                                                             |
+| ------------------- | ----------------------------------------------------------------------------------- |
+| AC1                 | Verify existing BatchMetrics ingestion continues without disruption                 |
+| AC2                 | Verify all agreed additional fields are successfully parsed and available in Kibana |
+| Regression testing  | Validate existing and new log formats                                               |
+| Formal sign-off     | Confirm acceptance criteria and record test results                                 |
+
+## **4. Stand-up update**
+
+I have completed the Logstash parsing changes for LMA-3799 in Non-LMA. Initial development validation was successful, with all 19 sample documents ingested before and after the changes. All eight required BatchMetrics fields are now available in Kibana for the validated sample. I am completing the supporting evidence and final technical checks before moving the ticket to Code Merge for subsequent validation by the testing team.
+
+## **5. Recommended Jira workflow**
+
+Requirement and pipeline analysis
+
+Completed
+
+Non-LMA development implementation
+
+Completed
+
+Development validation and evidence
+
+Final checks pending
+
+Code Merge
+
+Independent testing and acceptance criteria validation
+
+Testing team responsibility
+
+Com-LMA release and deployment
+
+**My recommendation:** Complete your remaining technical checks, attach the development evidence, move LMA-3799 to Code Merge as per your team's workflow, and start working on **LMA-3756 – Spike: Investigate SPM Batch file mismatch alerting**. You do not need to wait for the independent testing team to complete its validation before starting the spike investigation.
