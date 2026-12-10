@@ -1,0 +1,1039 @@
+We can proceed with the **LMA-3756 technical assessment and Confluence documentation now**. There is no need to wait for all the BA or SPM responses because identifying requirements, limitations and dependencies is itself part of the spike acceptance criteria.
+
+Now that you have confirmed both tables should be joined, we have the batch names, priorities, execution frequencies and alert thresholds.
+
+However, there are still a few important business requirements worth confirming before the subsequent alert implementation.
+
+# **1. Questions to ask the BA and SPM team**
+
+## **Questions for the BA**
+
+| Ref | Question                                                                                                                      | Importance |
+| --- | ----------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| Q01 | Does the configured number of alert days represent calendar days or working days?                                             | High       |
+| Q02 | For a nightly batch with a one-day threshold, should the alert trigger on the first mismatch or after 24 hours?               | High       |
+| Q03 | For a monthly batch with a 29-day threshold, should the alert trigger after 29 days even if the batch has not executed again? | High       |
+| Q04 | Do the P1/P2 classifications represent the incident priorities that LMA should generate?                                      | High       |
+| Q05 | Should alerts trigger once when the threshold is reached or repeat until the mismatch is resolved?                            | Medium     |
+| Q06 | Should monitoring apply only to the listed batches or automatically include future batches providing mismatch information?    | Medium     |
+| Q07 | Is a missing batch execution also within scope, or is this requirement limited to file-count mismatches?                      | Medium     |
+
+## **Questions for the SPM technical team**
+
+| Ref | Question                                                                                                                 | Importance  |
+| --- | ------------------------------------------------------------------------------------------------------------------------ | ----------- |
+| Q08 | Does the mismatch indicator remain valid as `Y` until the same mismatch is resolved?                                     | High        |
+| Q09 | If missing files are received between scheduled batch executions, will SPM generate an updated event with indicator `N`? | High        |
+| Q10 | Can SPM provide the mismatch start date or consecutive mismatch duration in the BatchMetrics logs?                       | Recommended |
+| Q11 | Can SPM include batch priority in the BatchMetrics logs?                                                                 | Recommended |
+| Q12 | Can SPM provide sample logs containing consecutive `Y` indicators followed by an `N` indicator?                          | High        |
+| Q13 | Are AllPayCardLoad and AllPayLoadTransfer separate batch executions requiring independent monitoring?                    | Medium      |
+| Q14 | Can successive `Y` events represent different missing files rather than the same unresolved mismatch?                    | High        |
+
+**The most important questions are Q01, Q02, Q03, Q08, Q09 and Q14.** These determine how the mismatch duration and recovery conditions should be implemented.
+
+The remaining questions can be documented as dependencies for the implementation story.
+
+For the technical recommendation, I have checked Elastic's documentation: ES|QL support in Elasticsearch query rules was introduced in Kibana 8.16, and individual row-based alerting was introduced in 8.19. The actual LMA version still needs to be verified.&#x20;
+
+[image](https://www.google.com/s2/favicons?domain=https://www.elastic.co\&sz=32)
+
+Elastic+1
+
+
+
+# **2. Updated Confluence document**
+
+Copy and paste the following document into Confluence.
+
+# SPM Batch File Mismatch Alerting – Technical Investigation and Recommendations
+
+## 1. Document Details
+
+| Item                      | Details                                              |
+| ------------------------- | ---------------------------------------------------- |
+| Jira Reference            | LMA-3756                                             |
+| Parent Epic               | LMA-3798                                             |
+| Related Story             | LMA-3799 – Additional SPM BatchMetrics Log Ingestion |
+| Application               | SPM Batch                                            |
+| Platform                  | LMA – Elasticsearch and Kibana                       |
+| Investigation Environment | Non-LMA                                              |
+| Target Environment        | Com-LMA                                              |
+| Activity                  | Technical Investigation / Spike                      |
+| Document Status           | Technical Assessment – Pending Review                |
+
+## 2. Overview
+
+SPM Batch has requested additional alerting functionality to identify when expected input or output files have not been received or generated for a configured number of days.
+
+The existing BatchMetrics logs have been enhanced to include additional file-count information, a mismatch indicator and a batch-specific alert threshold.
+
+As part of LMA-3799, the existing SPM BatchMetrics Logstash pipeline and associated field mapping configuration have been updated to support the additional fields. Initial development validation has been completed in Non-LMA, and the story has progressed to Code Merge.
+
+SPM batches operate at different execution frequencies and have different configured alert thresholds. Configuring individual alert rules for every batch could introduce significant configuration and maintenance overhead, particularly as additional batches are introduced.
+
+The purpose of this investigation is to assess the available alerting options and recommend an appropriate technical solution that supports dynamic thresholds, different execution frequencies and future changes to the batch configuration.
+
+## 3. Scope
+
+The following activities are included within this investigation:
+
+- Review the existing SPM BatchMetrics fields and ingestion mechanism.
+- Review the existing SPM production alert configuration.
+- Assess whether consecutive mismatch days can be calculated using available data.
+- Assess whether batch-specific thresholds can be dynamically evaluated through a common alerting rule.
+- Assess grouping batches by common alert thresholds as an alternative.
+- Assess the impact of different batch execution frequencies.
+- Identify additional requirements or dependencies from SPM.
+- Document the recommended technical approach, limitations and dependencies.
+
+Development and deployment of permanent alert rules, notification connectors and formal acceptance testing are outside the stated scope of this spike.
+
+These activities will be addressed through the subsequent SPM Batch file mismatch alerting implementation story.
+
+## 4. Existing SPM BatchMetrics Ingestion
+
+SPM BatchMetrics logs are generated in JSON format and collected through the existing Filebeat and Logstash ingestion mechanism.
+
+The existing ingestion flow is:
+
+SPM BatchMetrics Logs → Filebeat → beats-spm-logs → beats-filebeat-output → Elasticsearch → Kibana
+
+| Component                                | Configuration         |
+| ---------------------------------------- | --------------------- |
+| Logstash Processing Pipeline             | beats-spm-logs        |
+| Logstash Output Pipeline                 | beats-filebeat-output |
+| Non-LMA Index Pattern                    | filebeat-non-\*       |
+| Index Used During Development Validation | filebeat-non-000001   |
+| Kibana Data View                         | filebeat-\*           |
+| Event Dataset                            | batch_metrics         |
+| Relevant Event Action                    | batch_completed       |
+| BatchMetrics Identification Tag          | spm-batch-metrics     |
+
+As part of LMA-3799, six additional fields have been introduced into the existing parsing configuration. The batch name and batch run date were already supported.
+
+Initial development validation confirmed that 19 sample documents were successfully ingested before and after the Logstash parsing changes.
+
+All eight required BatchMetrics fields were successfully validated in Kibana for the reviewed sample event.
+
+## 5. Available BatchMetrics Fields
+
+| Source Field             | Elasticsearch Field            | Defined Mapping | Purpose                                                           |
+| ------------------------ | ------------------------------ | --------------- | ----------------------------------------------------------------- |
+| batch_name               | batch.name                     | keyword         | Identifies the batch                                              |
+| batch_run_date           | batch.run_date                 | date            | Identifies the batch execution date                               |
+| mismatch_files_indicator | batch.mismatch_files_indicator | keyword         | Indicates whether expected and actual file counts have mismatched |
+| no_of_days_for_alert     | batch.no_of_days_for_alert     | integer         | Configured batch-specific alert threshold                         |
+| expected_input_files     | batch.expected_input_files     | keyword         | Expected input file count or expression                           |
+| actual_input_files       | batch.actual_input_files       | integer         | Actual input file count                                           |
+| expected_output_files    | batch.expected_output_files    | keyword         | Expected output file count or expression                          |
+| actual_output_files      | batch.actual_output_files      | integer         | Actual output file count                                          |
+
+The expected file-count fields are defined as keywords because the source values may contain expressions such as `1..n`.
+
+The actual file-count fields and configured alert thresholds are defined as numeric fields to support numerical comparisons and aggregations.
+
+The active index mappings and future index template mappings should remain consistent.
+
+### 5.1 Sample BatchMetrics Event
+
+The following information was validated using the supplied SPM sample logs in Non-LMA.
+
+| Field                          | Sample Value                              |
+| ------------------------------ | ----------------------------------------- |
+| batch.name                     | SGExternalRelationshipDataProcessingBatch |
+| batch.run_date                 | 17 September 2026                         |
+| event.action                   | batch_completed                           |
+| event.outcome                  | success                                   |
+| batch.mismatch_files_indicator | N                                         |
+| batch.no_of_days_for_alert     | 10                                        |
+| batch.expected_input_files     | 0                                         |
+| batch.actual_input_files       | 0                                         |
+| batch.expected_output_files    | 1..n                                      |
+| batch.actual_output_files      | 1                                         |
+
+The mismatch indicator is supplied directly by SPM. Therefore, LMA does not need to independently calculate whether the expected and actual file counts match, provided the supplied indicator is authoritative.
+
+A batch may complete successfully while still reporting a file-count mismatch. Batch execution failure and file mismatch monitoring should therefore be treated as separate alerting conditions.
+
+The reviewed sample events contain a mismatch indicator of N. Representative historical data containing Y and subsequent N indicators is required to validate the mismatch lifecycle.
+
+## 6. Existing Production Alerting Configuration
+
+The existing SPM production alert configuration has been reviewed as part of this investigation.
+
+| Configuration                       | Existing Value                                 |
+| ----------------------------------- | ---------------------------------------------- |
+| Rule Name                           | PRD - SPM Batch - All - Batch Run Failure      |
+| Rule Type                           | Elasticsearch Query                            |
+| Query Language                      | Query DSL                                      |
+| Index Pattern                       | filebeat-\*                                    |
+| Aggregation                         | Count                                          |
+| Grouping                            | All documents                                  |
+| Threshold                           | Greater than or equal to 1                     |
+| Lookback Window                     | 15 minutes                                     |
+| Rule Execution Frequency            | Every 5 minutes                                |
+| Alert Delay                         | 1 consecutive match                            |
+| Flapping Detection                  | Enabled                                        |
+| Action Frequency                    | On status changes                              |
+| Actions                             | Alert History Indexing and SPM Batch connector |
+| Priority in Reviewed Action Payload | P5                                             |
+
+The existing rule evaluates the following conditions:
+
+- tags = SPM-Batch
+- tags = spm-logs
+- event.outcome = error
+- Stage = prd
+
+The existing alert identifies batch execution errors and does not evaluate file mismatch indicators or the duration of an unresolved mismatch.
+
+The proposed SPM file mismatch alert should be implemented separately. No changes to the existing production batch failure alert are required as part of this spike.
+
+The existing notification mechanism may be considered for reuse, subject to compatibility with the new priority and notification requirements.
+
+## 7. SPM Batch Configuration
+
+The following table combines the batch names, priority classifications, execution frequencies and configured alert thresholds supplied by SPM.
+
+### 7.1 Batch Inventory
+
+| Batch Name                            | Priority | Frequency of Batch Run           | Number of Days Before Alerting |
+| ------------------------------------- | -------- | -------------------------------- | ------------------------------ |
+| CPS                                   | P1       | Nightly                          | 1                              |
+| InternationalPayments                 | P1       | Nightly                          | 1                              |
+| AllPayCardReg                         | P1       | Monthly                          | 29                             |
+| AllPayToSPM                           | P1       | Nightly                          | 1                              |
+| AllPayUpdate                          | P1       | Nightly                          | 1                              |
+| AllPayCardLoad and AllPayLoadTransfer | P1       | Monthly                          | 29                             |
+| InternationalPaymentsReconciliation   | P1       | Daily                            | 1                              |
+| Notifs                                | P1       | Nightly                          | 1                              |
+| BSFPaymentForecastBatch               | P1       | Two working days before BSF GILI | 29                             |
+| SCACSPSEASBATCH                       | P1       | Six-monthly                      | 190                            |
+| CHRISTMASBONUSCDP                     | P2       | Twice weekly                     | 8                              |
+| CHRISTMASBONUSADP                     | P2       | Twice weekly                     | 8                              |
+| CHRISTMASBONUSCSP                     | P2       | Twice weekly                     | 9                              |
+| CHRISTMASBONUSSADLA                   | P2       | Twice weekly                     | 9                              |
+| CHRISTMASBONUSPADP                    | P2       | Twice weekly                     | 9                              |
+| SGCSP39xHMRCEarningsBatch             | P2       | Nightly                          | 1                              |
+
+AllPayCardLoad and AllPayLoadTransfer are currently listed together as one entry. Confirmation is required on whether these represent independently monitored batches.
+
+### 7.2 Priority Distribution
+
+| Priority | Number of Entries |
+| -------- | ----------------- |
+| P1       | 10                |
+| P2       | 6                 |
+| Total    | 16                |
+
+### 7.3 Threshold Distribution
+
+| Configured Threshold | P1 Entries | P2 Entries | Total |
+| -------------------- | ---------- | ---------- | ----- |
+| 1 day                | 6          | 1          | 7     |
+| 8 days               | 0          | 2          | 2     |
+| 9 days               | 0          | 3          | 3     |
+| 29 days              | 3          | 0          | 3     |
+| 190 days             | 1          | 0          | 1     |
+| Total                | 10         | 6          | 16    |
+
+The supplied batch configuration contains five distinct alert thresholds.
+
+The reviewed BatchMetrics sample also contains a configured threshold of 10 days for batches outside the supplied inventory. This indicates that the alerting solution should be capable of accommodating additional threshold values if those batches are brought into monitoring scope.
+
+## 8. Acceptance Criteria Assessment
+
+### 8.1 AC1 – Assess whether consecutive mismatch days can be calculated using the available data
+
+The available BatchMetrics fields provide the information required to identify a batch, its execution date, current mismatch indicator and configured alert threshold.
+
+The relevant fields are:
+
+- batch.name
+- batch.run_date
+- batch.mismatch_files_indicator
+- batch.no_of_days_for_alert
+- @timestamp
+
+Historical events can potentially be used to identify the beginning of an observed mismatch period and determine whether a subsequent recovery event has been received.
+
+For batches executing daily, consecutive observed mismatch days can be calculated where complete and reliable daily events are available.
+
+The following illustrative scenario assumes a configured threshold of three days and inclusive calendar-day counting.
+
+| Execution Date | Mismatch Indicator | Consecutive Observed Mismatch Days | Expected Behaviour |
+| -------------- | ------------------ | ---------------------------------- | ------------------ |
+| 1 December     | N                  | 0                                  | No alert           |
+| 2 December     | Y                  | 1                                  | No alert           |
+| 3 December     | Y                  | 2                                  | No alert           |
+| 4 December     | Y                  | 3                                  | Alert triggered    |
+| 5 December     | N                  | 0                                  | Recovery           |
+
+However, the same approach cannot be directly applied to batches executing weekly, twice weekly, monthly or six-monthly.
+
+For example, AllPayCardReg executes monthly and has a configured threshold of 29 days. If a mismatch is reported during one execution, another BatchMetrics event may not be generated before the threshold is reached.
+
+Elasticsearch can calculate elapsed time since an observed mismatch, but the available fields do not independently establish whether the mismatch remains unresolved throughout the period between executions.
+
+The following considerations have been identified:
+
+- Multiple mismatch events on the same day must not increase the consecutive day count.
+- Duplicate events and batch reruns must be handled appropriately.
+- Missing execution events must not automatically be treated as continuing mismatches.
+- An earlier mismatch must not continue to trigger alerts after valid recovery.
+- Late-arriving events must not incorrectly overwrite the latest batch state.
+- Historical data retention may affect the ability to identify the original mismatch start date.
+- Successive Y indicators may represent separate missing-file conditions.
+- Missing mismatch indicators must not automatically be interpreted as N.
+
+**Assessment Outcome**
+
+Consecutive observed mismatch days can be calculated where sufficient daily historical data is available.
+
+For batches operating at different execution frequencies, elapsed mismatch duration can be calculated using an observed mismatch start date, subject to confirmation that the same mismatch remains active until recovery.
+
+A reliable mismatch start date or maintained mismatch state is recommended to support accurate calculation across all batch frequencies.
+
+### 8.2 AC2 – Assess whether batch-specific thresholds can be dynamically triggered through a common alerting rule
+
+The additional field batch.no_of_days_for_alert provides the configured alert threshold directly within the BatchMetrics event.
+
+This enables the alerting solution to evaluate different threshold values without maintaining individual threshold settings for every batch.
+
+The proposed alerting condition is:
+
+Current mismatch indicator = Y
+
+AND
+
+Unresolved mismatch duration >= Configured alert threshold
+
+The following table illustrates dynamic evaluation using completed elapsed days.
+
+| Batch             | Mismatch Indicator | Configured Threshold | Example Mismatch Duration | Expected Result     |
+| ----------------- | ------------------ | -------------------- | ------------------------- | ------------------- |
+| CPS               | Y                  | 1                    | 1                         | Alert               |
+| CHRISTMASBONUSCDP | Y                  | 8                    | 7                         | No alert            |
+| CHRISTMASBONUSCDP | Y                  | 8                    | 8                         | Alert               |
+| CHRISTMASBONUSCSP | Y                  | 9                    | 9                         | Alert               |
+| AllPayCardReg     | Y                  | 29                   | 28                        | No alert            |
+| AllPayCardReg     | Y                  | 29                   | 29                        | Alert               |
+| SCACSPSEASBATCH   | Y                  | 190                  | 189                       | No alert            |
+| SCACSPSEASBATCH   | Y                  | 190                  | 190                       | Alert               |
+| CPS               | N                  | 1                    | 0                         | No alert / Recovery |
+
+These are illustrative scenarios rather than actual alert execution results. The final day-counting method must be confirmed with SPM.
+
+A standard Elasticsearch Query DSL rule can identify documents with a mismatch indicator of Y and group matching documents by batch name.
+
+However, a standard document-count threshold cannot independently calculate the duration of an unresolved mismatch.
+
+The existing Kibana alert delay configuration counts consecutive rule evaluations. It does not represent consecutive business mismatch days and is therefore not suitable as the sole mechanism for this requirement.
+
+ES|QL supports date calculations and field-to-field comparisons. A common ES|QL-based rule could compare the calculated mismatch duration against the configured threshold for each eligible batch.
+
+Alternatively, mismatch duration and threshold status could be calculated before alert evaluation and made available through a dedicated batch state index. A standard Query DSL rule could then evaluate the calculated state.
+
+**Assessment Outcome**
+
+Dynamic batch-specific threshold evaluation is technically feasible.
+
+A common rule is preferred, subject to the availability of reliable mismatch state information, supported Elasticsearch and Kibana versions, independent alert identification and appropriate notification routing.
+
+### 8.3 AC3 – Assess the alternative of grouping batches by alert thresholds
+
+The supplied batch configuration contains five distinct threshold values.
+
+An alternative approach would be to configure separate alert rules for each threshold group.
+
+| Rule Group | Threshold | Number of Entries |
+| ---------- | --------- | ----------------- |
+| Group 1    | 1 day     | 7                 |
+| Group 2    | 8 days    | 2                 |
+| Group 3    | 9 days    | 3                 |
+| Group 4    | 29 days   | 3                 |
+| Group 5    | 190 days  | 1                 |
+
+Where notification priority is fixed at rule level, the current configuration could be separated further by threshold and priority.
+
+| Proposed Rule                           | Priority | Threshold | Number of Entries |
+| --------------------------------------- | -------- | --------- | ----------------- |
+| SPM Batch File Mismatch – P1 – 1 Day    | P1       | 1         | 6                 |
+| SPM Batch File Mismatch – P2 – 1 Day    | P2       | 1         | 1                 |
+| SPM Batch File Mismatch – P2 – 8 Days   | P2       | 8         | 2                 |
+| SPM Batch File Mismatch – P2 – 9 Days   | P2       | 9         | 3                 |
+| SPM Batch File Mismatch – P1 – 29 Days  | P1       | 29        | 3                 |
+| SPM Batch File Mismatch – P1 – 190 Days | P1       | 190       | 1                 |
+
+Based on the current configuration, five threshold-based rules or six threshold-and-priority-based rules could be considered.
+
+**Advantages**
+
+- Reduces the number of rules compared with configuring individual rules for every batch.
+- Provides a straightforward configuration based on known threshold values.
+- Allows separate priority-based notification configuration.
+- Supports troubleshooting at threshold-group level.
+
+**Limitations**
+
+- Additional rules may be required when new threshold values are introduced.
+- Changes to threshold or priority configuration may require rule maintenance.
+- Does not independently resolve mismatch duration calculation.
+- Recovery and duplicate handling must still be addressed.
+- The number of rules may increase as additional priority and threshold combinations are introduced.
+
+**Assessment Outcome**
+
+Grouping batches by alert thresholds is a feasible alternative.
+
+However, a common dynamic threshold approach is preferred to reduce maintenance overhead and support future changes to batch configurations.
+
+### 8.4 AC4 – Assess whether different batch frequencies affect alert rules
+
+The supplied batch configuration includes nightly, daily, twice-weekly, monthly, six-monthly and business-schedule-dependent executions.
+
+The Jira description also identifies weekly and fortnightly execution frequencies.
+
+These differences affect the availability of BatchMetrics events and the calculation of mismatch duration.
+
+| Execution Frequency         | Example Batch                       | Threshold | Technical Consideration                                               |
+| --------------------------- | ----------------------------------- | --------- | --------------------------------------------------------------------- |
+| Nightly                     | CPS                                 | 1 day     | Clarify whether alerting occurs immediately or after one elapsed day  |
+| Daily                       | InternationalPaymentsReconciliation | 1 day     | Daily status events may support consecutive observed day calculation  |
+| Twice weekly                | CHRISTMASBONUSCDP                   | 8 days    | Multiple days may pass without a new execution                        |
+| Twice weekly                | CHRISTMASBONUSCSP                   | 9 days    | Mismatch duration cannot be calculated from event count alone         |
+| Monthly                     | AllPayCardReg                       | 29 days   | Threshold may be reached before the next scheduled execution          |
+| Six-monthly                 | SCACSPSEASBATCH                     | 190 days  | Requires long-term mismatch state and sufficient recovery information |
+| Business schedule dependent | BSFPaymentForecastBatch             | 29 days   | May require business calendar information                             |
+
+**Scenario 1 – Nightly Batch**
+
+CPS executes nightly and has a one-day threshold.
+
+Confirmation is required on whether the first mismatch should trigger an immediate alert or whether the mismatch must remain unresolved for one complete day.
+
+**Scenario 2 – Twice-Weekly Batch**
+
+CHRISTMASBONUSCDP executes twice weekly and has an eight-day threshold.
+
+Only a limited number of execution events may be generated within the eight-day period.
+
+Counting eight mismatch events would not correctly represent eight elapsed mismatch days.
+
+**Scenario 3 – Monthly Batch**
+
+AllPayCardReg executes monthly and has a threshold of 29 days.
+
+If a mismatch is observed on day zero and the next execution occurs on day 31, the configured threshold would be reached before another execution event becomes available.
+
+Confirmation is required on whether LMA should generate an alert on day 29 based on the unresolved status from the previous execution.
+
+**Scenario 4 – Six-Monthly Batch**
+
+SCACSPSEASBATCH executes every six months and has a configured threshold of 190 days.
+
+The alerting solution must retain sufficient mismatch history or persistent state across the extended execution period.
+
+A short query lookback window, such as the existing 15-minute production alert window, would not be sufficient.
+
+If historical events are used to calculate mismatch duration, the retained data must cover the complete unresolved mismatch period. Retention of 190 days alone may not be sufficient for mismatches that persist beyond the threshold.
+
+**Scenario 5 – Business-Schedule-Dependent Batch**
+
+BSFPaymentForecastBatch executes according to a business schedule and has a configured threshold of 29 days.
+
+If the threshold is based on working days or a specific business calendar, additional schedule information may be required.
+
+**Assessment Outcome**
+
+Different batch execution frequencies directly affect the alerting design.
+
+A simple event-count threshold cannot consistently satisfy the requirement across all batch frequencies.
+
+A state-based approach is recommended to evaluate mismatch duration independently of batch execution frequency, subject to confirmation of mismatch persistence and recovery behaviour.
+
+### 8.5 AC5 – Identify additional fields or changes required from SPM
+
+The current BatchMetrics fields support mismatch identification and dynamic threshold configuration.
+
+However, the following additional information may be required to ensure accurate alert evaluation and recovery.
+
+| Proposed Field or Information     | Purpose                                                 | Assessment                                                |
+| --------------------------------- | ------------------------------------------------------- | --------------------------------------------------------- |
+| mismatch_since                    | Identifies the start of the current unresolved mismatch | Strongly recommended                                      |
+| consecutive_mismatch_days         | Provides the current mismatch duration                  | Alternative to mismatch_since                             |
+| batch_priority                    | Provides P1/P2 classification                           | Recommended                                               |
+| batch_frequency                   | Identifies the scheduled execution frequency            | Required where schedule-aware evaluation is needed        |
+| Unique batch execution identifier | Supports duplicate and rerun handling                   | Required if existing identifiers are insufficient         |
+| Mismatch identifier               | Distinguishes independent missing-file conditions       | Required if separate mismatches must be tracked           |
+| next_expected_run_date            | Supports missing execution detection                    | Required only if missing execution monitoring is in scope |
+
+A reliable mismatch start date would allow LMA to calculate the duration independently of the batch execution frequency.
+
+Alternatively, SPM could provide the consecutive mismatch duration directly, provided that the value is maintained accurately and remains current between batch executions.
+
+Priority information is currently available through the supplied batch configuration but is not present in the reviewed BatchMetrics sample.
+
+Priority could be supplied through the BatchMetrics event or maintained through an approved LMA batch configuration lookup.
+
+The existing production alert has a fixed P5 priority in its action payload. The proposed alerting solution must confirm whether the supplied P1 and P2 classifications should be used as incident priorities.
+
+#### Outstanding Clarifications
+
+| Reference | Clarification                                                                                           | Owner    |
+| --------- | ------------------------------------------------------------------------------------------------------- | -------- |
+| Q01       | Confirm whether thresholds represent calendar days, working days or another day-counting method.        | BA / SPM |
+| Q02       | Confirm whether a one-day threshold means immediate alerting or after one completed day.                | BA / SPM |
+| Q03       | Confirm whether non-daily batches should alert when the threshold is reached without another execution. | BA / SPM |
+| Q04       | Confirm whether P1/P2 classifications represent incident priorities.                                    | BA       |
+| Q05       | Confirm whether notifications should repeat until recovery.                                             | BA       |
+| Q06       | Confirm whether monitoring applies only to the listed batches or includes future batches automatically. | BA       |
+| Q07       | Confirm whether missing batch executions are within scope.                                              | BA       |
+| Q08       | Confirm whether Y remains valid until the same mismatch is resolved.                                    | SPM      |
+| Q09       | Confirm whether recovery events are generated when missing files are received between executions.       | SPM      |
+| Q10       | Confirm availability of mismatch start date or consecutive mismatch duration.                           | SPM      |
+| Q11       | Confirm whether priority can be included in the BatchMetrics logs.                                      | SPM      |
+| Q12       | Provide representative sample logs containing mismatch and recovery events.                             | SPM      |
+| Q13       | Confirm whether AllPayCardLoad and AllPayLoadTransfer require independent monitoring.                   | SPM      |
+| Q14       | Confirm whether successive Y indicators may represent different missing-file conditions.                | SPM      |
+
+**Assessment Outcome**
+
+The existing BatchMetrics fields are sufficient for basic mismatch detection and configured threshold identification.
+
+Additional information or confirmation is required to establish an accurate mismatch lifecycle across different batch execution frequencies.
+
+The proposed source-data enhancements would simplify the implementation but are subject to discussion with SPM.
+
+### 8.6 AC6 – Document the recommended technical solution, including limitations and dependencies
+
+The following technical options have been considered.
+
+| Technical Approach                      | Advantages                                            | Limitations                                                 | Assessment                                                 |                               |
+| --------------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------- | ---------------------------------------------------------- | ----------------------------- |
+| Individual rules per batch              | Straightforward configuration                         | High maintenance and rule count                             | Not preferred                                              |                               |
+| Rules grouped by threshold              | Five initial threshold groups                         | Additional rules required for new thresholds                | Alternative                                                |                               |
+| Rules grouped by threshold and priority | Separate priority routing                             | Six initial rules and additional maintenance                | Alternative                                                |                               |
+| Standard Query DSL against raw logs     | Compatible with existing alert framework              | Cannot independently calculate unresolved mismatch duration | Basic detection only                                       |                               |
+| ES                                      | QL common alert rule                                  | Supports dynamic comparisons and calculated conditions      | Requires reliable mismatch state and version compatibility | Preferred evaluation approach |
+| Persistent batch state index            | Supports long-duration mismatch tracking and recovery | Requires a state maintenance mechanism                      | Recommended supporting component                           |                               |
+| Elasticsearch Watcher                   | Supports customised evaluation and scripting          | Additional scripting and integration overhead               | Alternative                                                |                               |
+| SPM-provided mismatch start date        | Simplifies LMA mismatch calculation                   | Requires source support                                     | Preferred source-data enhancement                          |                               |
+
+**Recommended Approach**
+
+Implement a common state-based alerting solution that uses the batch-specific threshold supplied through the BatchMetrics logs.
+
+The solution should maintain or derive the unresolved mismatch duration for each monitored batch and evaluate that duration against the configured threshold.
+
+The existing Kibana alerting framework and SPM notification mechanism should be considered for reuse, subject to technical compatibility.
+
+Where dynamic priority routing is not supported through the existing notification mechanism, separate P1 and P2 rules using the same dynamic threshold logic may be considered.
+
+This would still reduce the number of rules compared with separate rules for every threshold or batch.
+
+## 9. Proposed Technical Architecture
+
+The proposed logical data flow is:
+
+SPM BatchMetrics Logs
+
+↓
+
+Filebeat
+
+↓
+
+Existing beats-spm-logs Processing Pipeline
+
+↓
+
+Elasticsearch BatchMetrics Indices
+
+↓
+
+Batch State Calculation and Priority Classification
+
+↓
+
+Common Dynamic Kibana Alert Rule
+
+↓
+
+Alert History Indexing and SPM Notification Mechanism
+
+The existing SPM Batch Run Failure alert will remain unchanged and operate independently.
+
+### 9.1 Batch State Management
+
+The proposed solution should maintain the following logical information for each monitored batch.
+
+| State Field                | Description                                  |
+| -------------------------- | -------------------------------------------- |
+| Batch Identifier           | Unique batch and environment identity        |
+| Batch Name                 | Name supplied by SPM                         |
+| Current Mismatch Indicator | Latest valid Y/N status                      |
+| Mismatch Start Date        | Beginning of the current unresolved mismatch |
+| Last Execution Date        | Latest batch execution                       |
+| Last Status Update         | Latest valid mismatch status update          |
+| Configured Threshold       | Number of days before alerting               |
+| Mismatch Duration          | Calculated duration                          |
+| Priority                   | Agreed P1/P2 classification                  |
+| Expected Input Files       | Expected input file count or expression      |
+| Actual Input Files         | Actual input file count                      |
+| Expected Output Files      | Expected output file count or expression     |
+| Actual Output Files        | Actual output file count                     |
+| State Evaluation Timestamp | Time at which the state was evaluated        |
+
+A dedicated state index may be considered to retain unresolved mismatch information independently of the raw BatchMetrics retention period.
+
+An Elasticsearch latest transform could support maintaining the latest event for each batch. However, a latest transform alone does not calculate the beginning of a consecutive mismatch period.
+
+Additional state calculation or SPM-provided mismatch start information would therefore be required.
+
+### 9.2 Proposed Alert Evaluation Logic
+
+1. Identify eligible SPM batches.
+2. Retrieve the latest valid mismatch status for each batch.
+3. Validate the configured alert threshold.
+4. If the mismatch indicator is N, clear the current unresolved mismatch state.
+5. If the mismatch indicator is Y and a new unresolved condition is identified, establish the mismatch start date.
+6. If the same mismatch remains active, retain the original mismatch start date.
+7. Calculate the mismatch duration using the agreed day-counting method.
+8. Compare the mismatch duration against the configured batch-specific threshold.
+9. Generate an alert when the threshold is reached.
+10. Apply the agreed incident priority.
+11. Maintain the alert until valid recovery is received.
+12. Prevent duplicate notifications for the same unresolved mismatch.
+
+Missing or invalid mismatch indicators must not automatically be treated as recovery.
+
+Events with missing or invalid thresholds should be handled according to an agreed data validation policy.
+
+### 9.3 Indicative Common Alert Query
+
+The following ES|QL query demonstrates the proposed dynamic comparison using a hypothetical batch state index.
+
+```
+FROM spm-batch-mismatch-state-*
+| WHERE batch.mismatch_files_indicator == "Y"
+  AND mismatch_since IS NOT NULL
+  AND batch.no_of_days_for_alert > 0
+| EVAL mismatch_days =
+    DATE_DIFF("day", mismatch_since, NOW())
+| WHERE mismatch_days >= batch.no_of_days_for_alert
+| KEEP batch.name,
+       batch.mismatch_files_indicator,
+       batch.no_of_days_for_alert,
+       mismatch_since,
+       mismatch_days,
+       batch.priority
+```
+
+The above query is illustrative and assumes that the proposed state index and required fields are available.
+
+It demonstrates the comparison of a calculated mismatch duration against a threshold supplied by the source rather than a fixed rule threshold.
+
+The final date calculation must reflect the agreed calendar-day, elapsed-day or working-day interpretation.
+
+The proposed state index does not currently form part of the confirmed LMA implementation.
+
+### 9.4 Indicative Rule Configuration
+
+| Configuration            | Proposed Value                                            |                                          |
+| ------------------------ | --------------------------------------------------------- | ---------------------------------------- |
+| Rule Name                | SPM Batch – File Mismatch                                 |                                          |
+| Rule Type                | Elasticsearch Query                                       |                                          |
+| Query Language           | ES                                                        | QL or Query DSL against calculated state |
+| Source                   | Proposed batch mismatch state index                       |                                          |
+| Alert Grouping           | Individual batch or mismatch identity                     |                                          |
+| Threshold                | Dynamic threshold supplied by SPM                         |                                          |
+| Rule Execution Frequency | Five minutes initially, subject to agreement              |                                          |
+| Lookback Window          | Based on the state refresh frequency and processing delay |                                          |
+| Notification Frequency   | On status changes, subject to agreement                   |                                          |
+| Priority                 | SPM-provided or approved configuration lookup             |                                          |
+| Recovery Condition       | Valid mismatch resolution                                 |                                          |
+| Notification Mechanism   | Existing SPM connector, subject to compatibility          |                                          |
+
+A periodically refreshed state evaluation timestamp or equivalent mechanism should be considered to ensure that an unresolved mismatch remains visible to the alert rule.
+
+The rule must maintain stable alert identities so repeated evaluations do not generate duplicate incidents.
+
+### 9.5 Proposed Notification Information
+
+The following information should be available within the proposed alert notification:
+
+- Batch name.
+- Environment.
+- Incident priority.
+- Mismatch indicator.
+- Mismatch start date.
+- Current mismatch duration.
+- Configured alert threshold.
+- Expected and actual input file counts.
+- Expected and actual output file counts.
+- Last batch execution date.
+- Kibana link for supporting investigation.
+
+The final notification payload and recovery behaviour should be agreed with the relevant operational and SPM teams.
+
+## 10. Technical Limitations and Dependencies
+
+| Reference | Dependency              | Description                                                                |
+| --------- | ----------------------- | -------------------------------------------------------------------------- |
+| D01       | LMA-3799                | Additional BatchMetrics fields must be available in the target environment |
+| D02       | Mismatch Duration       | Agreed method for calculating consecutive mismatch days                    |
+| D03       | Mismatch Persistence    | Confirmation that a mismatch remains unresolved between executions         |
+| D04       | Recovery Information    | Reliable indication of mismatch resolution                                 |
+| D05       | Data Retention          | Sufficient historical data or persistent mismatch state                    |
+| D06       | Batch Frequency         | Different execution schedules must be supported                            |
+| D07       | Priority Classification | P1/P2 incident priority requirements must be confirmed                     |
+| D08       | Batch Monitoring Scope  | Eligible batches must be identified                                        |
+| D09       | Elastic Stack Version   | Supported query and alerting functionality must be verified                |
+| D10       | Duplicate Events        | Duplicate events and reruns must not inflate mismatch duration             |
+| D11       | Late Events             | Historical events must not incorrectly change the latest batch state       |
+| D12       | Alert Identity          | Independent and stable alert identities must be maintained                 |
+| D13       | Connector Compatibility | Existing notification mechanism must support the required payload          |
+| D14       | Missing Data            | Missing batch execution or status events must be handled appropriately     |
+| D15       | Rule Lookback Window    | Unresolved mismatch state must remain available for evaluation             |
+| D16       | Security and Licensing  | Required privileges and subscription features must be confirmed            |
+| D17       | Threshold Changes       | Handling of threshold changes during active mismatches must be agreed      |
+
+## 11. Non-LMA Technical Assessment
+
+The following read-only validation activities are proposed to support the technical investigation without developing or deploying permanent alert rules.
+
+### 11.1 Elasticsearch Version
+
+```
+GET /
+```
+
+Purpose: Confirm the Elasticsearch version and assess supported ES|QL capabilities.
+
+The deployed Kibana version should also be confirmed independently.
+
+### 11.2 Field Mapping Validation
+
+```
+GET filebeat-non-*/_field_caps?fields=batch.name,batch.run_date,batch.*files*,batch.no_of_days_for_alert
+```
+
+Purpose: Confirm that the required BatchMetrics fields are available with appropriate datatypes and support searching and aggregation.
+
+### 11.3 Validate Available Mismatch Information
+
+```
+POST /_query
+{
+  "query": """
+    FROM filebeat-non-*
+    | WHERE event.dataset == "batch_metrics"
+      AND event.action == "batch_completed"
+      AND batch.mismatch_files_indicator IS NOT NULL
+    | KEEP batch.name,
+           batch.run_date,
+           batch.mismatch_files_indicator,
+           batch.no_of_days_for_alert
+    | SORT batch.run_date DESC
+    | LIMIT 100
+  """
+}
+```
+
+Purpose: Review the mismatch indicators and configured thresholds available within the currently ingested BatchMetrics documents.
+
+### 11.4 Validate Threshold Grouping
+
+```
+POST /_query
+{
+  "query": """
+    FROM filebeat-non-*
+    | WHERE event.dataset == "batch_metrics"
+      AND event.action == "batch_completed"
+      AND batch.no_of_days_for_alert IS NOT NULL
+    | STATS batch_count = COUNT_DISTINCT(batch.name)
+      BY batch.no_of_days_for_alert
+    | SORT batch.no_of_days_for_alert ASC
+  """
+}
+```
+
+Purpose: Assess the ability to group batches using the configured threshold field.
+
+The result represents threshold values available in the indexed sample data. It may differ from the supplied SPM batch inventory.
+
+A batch may appear in more than one threshold group if its configured threshold has changed historically.
+
+### 11.5 Validate Dynamic Threshold Comparison
+
+```
+POST /_query
+{
+  "query": """
+    ROW mismatch_days = 8,
+        configured_threshold = 8,
+        mismatch_indicator = "Y"
+    | EVAL threshold_reached =
+        mismatch_indicator == "Y"
+        AND mismatch_days >= configured_threshold
+  """
+}
+```
+
+Expected result:
+
+threshold_reached = true
+
+Repeat the assessment using the following illustrative values.
+
+| Mismatch Indicator | Mismatch Days | Configured Threshold | Expected Result |
+| ------------------ | ------------- | -------------------- | --------------- |
+| Y                  | 1             | 1                    | true            |
+| Y                  | 7             | 8                    | false           |
+| Y                  | 8             | 8                    | true            |
+| Y                  | 9             | 9                    | true            |
+| Y                  | 28            | 29                   | false           |
+| Y                  | 29            | 29                   | true            |
+| Y                  | 189           | 190                  | false           |
+| Y                  | 190           | 190                  | true            |
+| N                  | 29            | 29                   | false           |
+
+This assessment validates the proposed dynamic comparison logic using illustrative values.
+
+It does not establish actual mismatch persistence or successful alert execution.
+
+### 11.6 Validate Mismatch Duration Calculation
+
+```
+POST /_query
+{
+  "query": """
+    ROW mismatch_since =
+        TO_DATETIME("2026-12-01T00:00:00Z"),
+        evaluation_time =
+        TO_DATETIME("2026-12-09T00:00:00Z"),
+        configured_threshold = 8
+    | EVAL mismatch_days =
+        DATE_DIFF("day",
+                  mismatch_since,
+                  evaluation_time)
+    | EVAL threshold_reached =
+        mismatch_days >= configured_threshold
+  """
+}
+```
+
+Expected result:
+
+- mismatch_days = 8
+- threshold_reached = true
+
+This calculation demonstrates elapsed duration using known timestamps.
+
+The actual business calculation remains subject to confirmation of the threshold semantics.
+
+### 11.7 Technical Validation Status
+
+| Validation Activity                                                            | Status                      |         |
+| ------------------------------------------------------------------------------ | --------------------------- | ------- |
+| Review existing production alert                                               | Completed                   |         |
+| Review additional BatchMetrics fields                                          | Completed                   |         |
+| Review SPM batch configuration                                                 | Completed                   |         |
+| Identify threshold groups                                                      | Completed                   |         |
+| Assess impact of batch frequencies                                             | Completed                   |         |
+| Identify additional SPM dependencies                                           | Completed                   |         |
+| Identify recommended technical approach                                        | Completed                   |         |
+| Confirm deployed Elasticsearch and Kibana versions                             | Pending                     |         |
+| Execute read-only ES                                                           | QL validation               | Pending |
+| Validate consecutive mismatch calculation using representative historical data | Pending representative data |         |
+| Develop or deploy permanent alert rules                                        | Outside spike scope         |         |
+
+## 12. Proposed Test Scenarios for Subsequent Implementation
+
+The following scenarios should be considered when implementing and independently testing the proposed alerting solution.
+
+| Test Reference | Scenario                                             | Expected Behaviour                                                             |
+| -------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
+| TC01           | Mismatch indicator is N                              | No alert                                                                       |
+| TC02           | Mismatch duration below threshold                    | No alert                                                                       |
+| TC03           | Mismatch duration reaches threshold                  | Alert generated                                                                |
+| TC04           | Mismatch duration exceeds threshold                  | Existing alert remains active                                                  |
+| TC05           | Valid recovery event received                        | Alert recovered                                                                |
+| TC06           | Multiple events generated on the same day            | No incorrect increase in duration                                              |
+| TC07           | Different batches have different thresholds          | Independent dynamic evaluation                                                 |
+| TC08           | New threshold introduced                             | Supported without a new threshold-specific rule under the common-rule approach |
+| TC09           | Monthly batch reaches threshold between executions   | Behaviour follows agreed persistence requirements                              |
+| TC10           | Six-monthly batch remains unresolved                 | Mismatch state retained                                                        |
+| TC11           | P1 and P2 batches                                    | Correct incident priority applied                                              |
+| TC12           | Duplicate or replayed events                         | No duplicate incident generated                                                |
+| TC13           | Missing or invalid threshold                         | Handled according to agreed data validation policy                             |
+| TC14           | Late historical events received                      | Latest state remains accurate                                                  |
+| TC15           | Batch does not execute                               | Handled according to agreed missing-data requirements                          |
+| TC16           | Existing batch execution failure alert               | Continues operating independently                                              |
+| TC17           | New mismatch after recovery                          | New mismatch lifecycle established                                             |
+| TC18           | Raw historical data expires                          | Persistent state remains available                                             |
+| TC19           | Threshold changes during active mismatch             | Re-evaluated according to agreed policy                                        |
+| TC20           | Different missing files across successive executions | Separate mismatch lifecycle handled according to agreed requirements           |
+| TC21           | Recovery occurs between scheduled executions         | No false notification after confirmed recovery                                 |
+
+Formal acceptance testing will be carried out as part of the subsequent implementation story.
+
+## 13. Acceptance Criteria Summary
+
+| Acceptance Criteria                                           | Investigation Finding                                                                                                             | Assessment Status                       |
+| ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| AC1 – Consecutive mismatch days                               | Can be derived from reliable historical events or maintained mismatch state; persistence between executions requires confirmation | Assessed                                |
+| AC2 – Dynamic batch-specific thresholds through a common rule | Technically feasible using dynamic comparisons against calculated mismatch duration                                               | Assessed – Technical validation pending |
+| AC3 – Grouping batches by thresholds                          | Five threshold groups or six threshold-and-priority combinations identified                                                       | Assessed                                |
+| AC4 – Different batch frequencies                             | Execution gaps affect mismatch duration calculation, data availability and recovery                                               | Assessed                                |
+| AC5 – Additional SPM fields or changes                        | Mismatch start date, priority and recovery information identified as potential enhancements and dependencies                      | Assessed                                |
+| AC6 – Recommended technical solution                          | Common state-based dynamic alerting approach recommended, with alternatives, limitations and dependencies documented              | Recommendation documented               |
+
+## 14. Recommendation and Conclusion
+
+The additional BatchMetrics fields introduced under LMA-3799 provide the required information for identifying file mismatches and obtaining configured batch-specific alert thresholds.
+
+The supplied batch configuration contains 16 entries, comprising 10 P1 entries and six P2 entries, with five different configured alert thresholds.
+
+Creating individual alert rules for each batch is not recommended due to configuration and maintenance overhead.
+
+Grouping batches by alert thresholds is a feasible alternative. Based on the existing configuration, five threshold-based rules or six threshold-and-priority-based rules could be considered.
+
+However, grouping by thresholds does not independently address consecutive mismatch duration or different batch execution frequencies.
+
+The preferred approach is a common dynamic alerting solution using a reliable current mismatch state and the threshold supplied by SPM.
+
+This approach would reduce the number of rules, accommodate future threshold changes and support independent evaluation of monitored batches.
+
+If dynamic priority routing is not supported by the existing notification mechanism, separate P1 and P2 rules using the same dynamic evaluation logic may be considered.
+
+The main outstanding dependency is confirmation of how SPM defines mismatch persistence, consecutive mismatch duration and recovery between scheduled batch executions.
+
+Subject to these clarifications and successful Non-LMA technical validation, the recommended solution can be progressed through the subsequent SPM Batch file mismatch alerting implementation story.
+
+No changes to the existing production alert are required as part of this investigation.
+
+## 15. Next Steps
+
+| Activity                                                            | Responsibility                       |
+| ------------------------------------------------------------------- | ------------------------------------ |
+| Confirm outstanding business requirements                           | BA                                   |
+| Confirm mismatch persistence and recovery behaviour                 | SPM                                  |
+| Provide representative Y/N sample events                            | SPM                                  |
+| Confirm deployed Elastic Stack version                              | LMA                                  |
+| Execute read-only dynamic threshold and date calculation validation | LMA                                  |
+| Review technical findings and select final implementation approach  | LMA / SPM                            |
+| Finalise implementation story requirements                          | BA / LMA                             |
+| Develop and validate alerting configuration                         | LMA – Subsequent Story               |
+| Perform independent acceptance testing                              | Testing Team                         |
+| Deploy to Com-LMA                                                   | Subject to standard release approval |
+
+## 16. References
+
+- LMA-3756 – Spike: Investigate SPM Batch File Mismatch Alerting.
+- LMA-3798 – Parent Epic.
+- LMA-3799 – Additional SPM BatchMetrics Log Ingestion.
+- SPM BatchMetrics sample logs.
+- SPM P1 and P2 batch configuration.
+- Existing production SPM Batch Run Failure alert configuration.
+- Elasticsearch Query Rules: [https://www.elastic.co/guide/en/kibana/8.19/rule-type-es-query.html](https://www.elastic.co/guide/en/kibana/8.19/rule-type-es-query.html)
+- ES|QL Functions and Operators: [https://www.elastic.co/guide/en/elasticsearch/reference/8.19/esql-functions-operators.html](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/esql-functions-operators.html)
+- ES|QL Commands: [https://www.elastic.co/guide/en/elasticsearch/reference/8.19/esql-commands.html](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/esql-commands.html)
+- Elasticsearch Transform API: [https://www.elastic.co/guide/en/elasticsearch/reference/8.19/put-transform.html](https://www.elastic.co/guide/en/elasticsearch/reference/8.19/put-transform.html)
+
+Elastic 8.19 documentation has been referenced for technical assessment. Compatibility with the deployed LMA Elasticsearch and Kibana versions remains subject to validation.
+
+# **3. Summary of alerting approaches**
+
+The following comparison summarises the recommendation for the BA and SPM discussion.
+
+Indicative number of alert rules based on the current configuration
+
+Individual batch rules
+
+**16**
+
+Threshold and priority grouping
+
+**6**
+
+Threshold grouping
+
+**5**
+
+Dynamic P1 and P2 rules
+
+**2**
+
+Common dynamic rule
+
+**1**
+
+Assumes 16 monitored spreadsheet entries. The final rule count depends on batch identity, priority routing and supported alerting capabilities.
+
+The objective should be to achieve one common dynamic rule, or two rules separated by P1 and P2 priority if required by the existing notification mechanism.
+
+# **4. What you need to do to complete the spike**
+
+**LMA-3756 – Investigation tracker**
+
+## **10/15**
+
+Review Jira requirements
+
+Review LMA-3799 additional fields
+
+Review production alert configuration
+
+Consolidate batch names, priority, frequency and thresholds
+
+Assess consecutive mismatch duration
+
+Assess dynamic threshold approach
+
+Assess threshold grouping alternative
+
+Assess different batch frequencies
+
+Identify additional SPM dependencies
+
+Prepare Confluence technical recommendation
+
+Execute read-only queries in Non-LMA
+
+Capture technical validation evidence
+
+Discuss outstanding questions with BA/SPM
+
+Publish Confluence document
+
+Update Jira with Confluence link
+
+# **5. Jira update – LMA-3756**
+
+Completed the initial technical assessment of SPM Batch file mismatch alerting against the spike acceptance criteria.
+
+Reviewed the existing production alert configuration, additional BatchMetrics fields introduced under LMA-3799 and the supplied batch configuration, covering 16 entries with different priorities, execution frequencies and alert thresholds.
+
+Assessed dynamic batch-specific threshold evaluation through a common alerting rule, along with grouping batches by threshold and priority as alternative approaches.
+
+A common state-based dynamic alerting solution has been identified as the preferred approach. The main dependencies relate to mismatch persistence, consecutive mismatch duration and recovery behaviour across different execution frequencies.
+
+The technical recommendation, alternative approaches, limitations and outstanding SPM dependencies have been prepared for documentation in Confluence.
+
+Read-only technical validation in Non-LMA and clarification of the outstanding business requirements will support finalisation of the recommendation.
+
+No permanent alert development or deployment is being carried out as part of this spike.
+
+# **6. Stand-up update**
+
+I have completed the initial assessment for LMA-3756, including dynamic batch-specific thresholds, consecutive mismatch duration, grouping by common thresholds and the impact of different batch execution frequencies.
+
+I have identified a common dynamic alerting approach as the preferred solution. There are a few outstanding clarifications around mismatch persistence and recovery behaviour that need to be discussed with the BA and SPM team.
+
+I am documenting the findings in Confluence against each acceptance criterion and carrying out the required technical validation in Non-LMA.
+
+**My recommendation is to proceed with the documentation and read-only validation now.** There is no need to create Kibana alerts, Watchers, Transforms or new indices for this spike unless the assessment reveals a specific technical question that requires a PoC. The outstanding BA/SPM questions can be recorded as implementation dependencies, subject to agreement during the spike review.
