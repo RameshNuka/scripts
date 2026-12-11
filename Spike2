@@ -1,0 +1,330 @@
+For **LMA-3756 – Spike: Investigate SPM Batch File Mismatch Alerting**, the Jira requirements are clear about what needs to be achieved, but there are some gaps in how the alerting conditions should be interpreted and implemented.
+
+We should ask questions where the answers will influence the technical solution, rather than asking for information already provided in Jira or the spreadsheet.
+
+## **1. Questions for the Business Analyst (BA)**
+
+### **Q1. How should the number of mismatch days be calculated?**
+
+**Background:**
+
+The Jira states that `mismatch_files_indicator = Y` must continue for the configured `no_of_days_for_alert` before an alert is triggered.
+
+However, it does not specify whether these are calendar days, working days or consecutive batch executions.
+
+**Example:**
+
+CPS runs nightly and has a threshold of one day.
+
+| Day      | Mismatch indicator   |
+| -------- | -------------------- |
+| Friday   | Y                    |
+| Saturday | No execution assumed |
+| Sunday   | No execution assumed |
+| Monday   | Y                    |
+
+Depending on the interpretation, the alert could trigger on Friday, Saturday or Monday.
+
+**Question to ask:**
+
+> Does the configured `no_of_days_for_alert` represent calendar days, working days or consecutive batch executions? For a one-day threshold, should the alert trigger immediately on the first mismatch or after one complete day?
+
+**Why we need this:** To determine the correct mismatch duration calculation and avoid early or delayed alerts.
+
+### **Q2. How should alerts behave for non-daily batches?**
+
+**Background:**
+
+SPM has provided batches with different execution frequencies and alert thresholds.
+
+| Batch             | Frequency    | Threshold |
+| ----------------- | ------------ | --------- |
+| CPS               | Nightly      | 1 day     |
+| CHRISTMASBONUSCDP | Twice weekly | 8 days    |
+| AllPayCardReg     | Monthly      | 29 days   |
+| SCACSPSEASBATCH   | Six-monthly  | 190 days  |
+
+For example, AllPayCardReg may report a mismatch but may not execute again before the 29-day threshold is reached.
+
+### **AllPayCardReg – Monthly execution**
+
+Illustrative monthly execution scenario.
+
+**Question to ask:**
+
+> For monthly or six-monthly batches, should LMA trigger an alert once the configured number of days has elapsed from the first mismatch, even if no subsequent batch execution has occurred?
+
+**Why we need this:** To determine whether the solution should maintain an unresolved mismatch state independently of the batch execution frequency.
+
+### **Q3. Does the P1/P2 classification represent incident priority?**
+
+**Background:**
+
+The supplied spreadsheet contains 10 P1 entries and six P2 entries.
+
+However, the existing production SPM Batch Run Failure alert contains the following fixed priority in its action payload:
+
+```
+"priority": "P5"
+```
+
+**Question to ask:**
+
+> Should the P1 and P2 classifications supplied in the batch spreadsheet be used directly as incident priorities when a file mismatch alert is triggered, or do they only represent the business criticality of the batches?
+
+**Why we need this:** This determines whether we need dynamic priority routing, separate P1/P2 alert rules or a different incident priority configuration.
+
+### **Q4. Should alerts trigger once or repeatedly?**
+
+**Background:**
+
+Suppose a batch has a configured threshold of eight days and the mismatch remains unresolved for 12 days.
+
+| Mismatch duration | Possible notification behaviour |
+| ----------------- | ------------------------------- |
+| Day 7             | No alert                        |
+| Day 8             | First alert                     |
+| Day 9             | Repeat or suppress              |
+| Day 10            | Repeat or suppress              |
+| Day 11            | Repeat or suppress              |
+| Day 12            | Repeat or suppress              |
+
+The Jira does not explicitly define repeat notifications.
+
+**Question to ask:**
+
+> Once a file mismatch reaches its configured threshold, should LMA generate a single incident and maintain it until recovery, or should notifications repeat while the mismatch remains unresolved?
+
+**Why we need this:** To avoid duplicate incidents and determine the alert notification frequency and recovery configuration.
+
+### **Q5. Which batches should be monitored?**
+
+**Background:**
+
+The supplied spreadsheet contains 16 batch configuration entries.
+
+However, the BatchMetrics sample logs contain mismatch information for:
+
+- `SGExternalUCClaimProcessingBatch`
+- `SGExternalRelationshipDataProcessingBatch`
+
+Both contain a configured threshold of 10 days, but neither appears in the supplied P1/P2 batch inventory.
+
+**Question to ask:**
+
+> Should the new mismatch alerting functionality monitor only the batches listed in the supplied P1/P2 spreadsheet, or should it automatically include any batch that provides a mismatch indicator and configured alert threshold?
+
+**Why we need this:** To determine whether an explicit batch eligibility list is required or whether future batches can be included automatically through a common alerting rule.
+
+### **Q6. Is missing batch execution within scope?**
+
+**Background:**
+
+There are three different conditions that may occur.
+
+| Condition                         | Available information             |
+| --------------------------------- | --------------------------------- |
+| Batch executed with no mismatch   | Indicator = N                     |
+| Batch executed with missing files | Indicator = Y                     |
+| Batch did not execute             | Potentially no BatchMetrics event |
+
+The current requirement focuses on expected files not being received or generated.
+
+**Question to ask:**
+
+> If a scheduled batch does not execute and therefore does not generate any BatchMetrics event, should this also trigger a file mismatch alert, or is missing batch execution outside the scope of this requirement?
+
+**Why we need this:** Missing execution monitoring requires separate schedule-aware logic. It cannot be reliably detected using the mismatch indicator alone.
+
+# **2. Questions for the SPM technical team**
+
+### **Q7. Does the mismatch indicator represent a persistent condition?**
+
+**Background:**
+
+The existing BatchMetrics logs provide:
+
+```
+"mismatch_files_indicator": "Y",
+"no_of_days_for_alert": 8
+```
+
+However, there is no field identifying when the mismatch originally started.
+
+Consider the following example:
+
+| Date       | Indicator |
+| ---------- | --------- |
+| 1 December | Y         |
+| 2 December | Y         |
+| 3 December | Y         |
+
+We do not know whether all three events represent the same unresolved missing-file condition or three independent mismatches.
+
+**Question to ask:**
+
+> When a batch reports `mismatch_files_indicator = Y` across multiple executions, does it represent the same unresolved mismatch, or could each execution report a different set of missing files?
+
+**Why we need this:** If each event represents a different mismatch, LMA cannot simply calculate consecutive mismatch duration based on the first Y event.
+
+### **Q8. How is mismatch recovery reported?**
+
+**Background:**
+
+A monthly batch may report a mismatch during its scheduled execution. However, the missing files could be received several days later, before the next scheduled execution.
+
+**Day 0 – Mismatch detected**
+
+SPM sends indicator Y.
+
+**Day 5 – Missing files received**
+
+Mismatch is resolved within SPM.
+
+**Day 29 – Alert threshold reached**
+
+LMA could generate an incorrect alert if recovery was never communicated.
+
+**Question to ask:**
+
+> If missing files are received or generated between scheduled batch executions, will SPM produce an updated BatchMetrics event with `mismatch_files_indicator = N`, or will recovery only be reported during the next scheduled execution?
+
+**Why we need this:** LMA needs a reliable recovery mechanism to prevent false alerts and clear existing alerts correctly.
+
+### **Q9. Can SPM provide the mismatch start date?**
+
+**Background:**
+
+The current BatchMetrics fields include:
+
+```
+"batch_run_date": "2026-09-17T00:00:00Z",
+"mismatch_files_indicator": "Y",
+"no_of_days_for_alert": 10
+```
+
+The `batch_run_date` identifies the execution date but does not necessarily identify when the original unresolved mismatch started.
+
+For example, if a mismatch continues across three executions, each execution may have a different batch run date.
+
+**Question to ask:**
+
+> Is SPM able to provide an additional field such as `mismatch_since`, identifying the original start date of the current unresolved mismatch, or a field containing the consecutive mismatch duration?
+
+An example of the proposed additional information:
+
+```
+"mismatch_since": "2026-12-01T00:00:00Z",
+"consecutive_mismatch_days": 8
+```
+
+**Why we need this:** It would simplify the alerting logic considerably and reduce the need for complex historical calculations or a separate mismatch state management mechanism in Elasticsearch.
+
+This is a proposed enhancement, not necessarily a mandatory requirement.
+
+### **Q10. Can batch priority be provided in the source logs?**
+
+**Background:**
+
+The batch-specific threshold is already available dynamically through:
+
+```
+"no_of_days_for_alert": 10
+```
+
+However, P1/P2 classification is currently available only in the spreadsheet.
+
+The supplied BatchMetrics JSON does not contain a priority field.
+
+**Question to ask:**
+
+> Can the batch priority also be included in the BatchMetrics logs so that LMA can dynamically determine the appropriate priority without maintaining a separate batch-name-to-priority configuration?
+
+For example:
+
+```
+"batch_priority": "P1"
+```
+
+**Why we need this:** It would allow newly configured batches to be included with fewer changes to the LMA alerting configuration.
+
+Alternatively, LMA could maintain an approved priority lookup configuration.
+
+### **Q11. Can SPM provide representative mismatch and recovery sample logs?**
+
+**Background:**
+
+The sample logs used for LMA-3799 development validation contain:
+
+```
+"mismatch_files_indicator": "N"
+```
+
+These samples were sufficient to validate ingestion, but they do not demonstrate consecutive mismatch behaviour.
+
+**Question to ask:**
+
+> Can SPM provide representative BatchMetrics logs showing a batch reporting consecutive Y indicators followed by an N indicator, preferably covering both daily and non-daily batch execution scenarios?
+
+**Why we need this:** To validate whether the available data supports consecutive mismatch calculation and recovery handling before finalising the implementation approach.
+
+### **Q12. Are AllPayCardLoad and AllPayLoadTransfer separate batches?**
+
+**Background:**
+
+The spreadsheet contains the following combined entry:
+
+| Batch name                            | Priority | Frequency | Threshold |
+| ------------------------------------- | -------- | --------- | --------- |
+| AllPayCardLoad and AllPayLoadTransfer | P1       | Monthly   | 29 days   |
+
+However, the Elasticsearch alerting solution may need to group events using the exact `batch.name`.
+
+**Question to ask:**
+
+> Are AllPayCardLoad and AllPayLoadTransfer two independently executed batches with separate BatchMetrics events, or should their file mismatch status be evaluated together?
+
+**Why we need this:** To establish the correct batch grouping and prevent incorrect alert correlation or recovery.
+
+# **3. How these questions relate to the acceptance criteria**
+
+| Acceptance criteria                                  | Relevant questions                                 |
+| ---------------------------------------------------- | -------------------------------------------------- |
+| AC1 – Consecutive mismatch calculation               | Q1, Q7, Q8, Q9, Q11                                |
+| AC2 – Dynamic thresholds through a common rule       | Q3, Q5, Q9, Q10                                    |
+| AC3 – Grouping batches by thresholds                 | Q3, Q5, Q12                                        |
+| AC4 – Different batch execution frequencies          | Q1, Q2, Q6, Q8                                     |
+| AC5 – Additional fields or changes required from SPM | Q7, Q8, Q9, Q10, Q11                               |
+| AC6 – Recommended technical solution                 | All relevant findings and outstanding dependencies |
+
+# **4. Which questions are essential?**
+
+You do not necessarily need to discuss all 12 questions in the first meeting.
+
+I would prioritise the following seven.
+
+| Priority | Question                                            | Team |
+| -------- | --------------------------------------------------- | ---- |
+| 1        | Q1 – Calendar days, working days or execution days? | BA   |
+| 2        | Q2 – Alerting between scheduled executions?         | BA   |
+| 3        | Q7 – Does Y represent the same unresolved mismatch? | SPM  |
+| 4        | Q8 – How is recovery reported?                      | SPM  |
+| 5        | Q9 – Can mismatch start date be provided?           | SPM  |
+| 6        | Q3 – Does P1/P2 represent incident priority?        | BA   |
+| 7        | Q5 – Which batches are within monitoring scope?     | BA   |
+
+# **5. How to start the discussion with the BA**
+
+You can explain the background in the call using the following wording.
+
+As part of the LMA-3756 spike, I have reviewed the existing SPM alerting configuration, the additional BatchMetrics fields introduced under LMA-3799 and the supplied batch priority, frequency and threshold details.
+
+From a technical perspective, we should be able to evaluate batch-specific thresholds dynamically through a common alerting solution rather than creating individual alerts for every batch.
+
+However, the main challenge is determining how long a mismatch has remained unresolved, particularly for monthly and six-monthly batches where we may not receive BatchMetrics events every day.
+
+Before finalising the recommended approach, I would like to clarify how consecutive mismatch days should be calculated, whether a mismatch remains active between scheduled executions, how recovery is communicated to LMA, and whether the supplied P1/P2 classifications represent incident priorities.
+
+These clarifications will help us determine whether the existing BatchMetrics fields are sufficient or whether additional information is required from SPM.
+
+**My recommendation:** Proceed with the Confluence assessment in parallel with these discussions. The purpose of LMA-3756 is to identify the recommended solution and its dependencies. You do not need to resolve every implementation detail or develop alerts to satisfy the spike acceptance criteria.
