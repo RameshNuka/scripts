@@ -1,0 +1,315 @@
+I have reviewed the complete SPM team meeting transcript. The discussion has significantly changed the proposed alerting approach for **LMA-3756 – Spike: Investigate SPM Batch File Mismatch Alerting**.
+
+The original requirement was to investigate consecutive mismatch days and dynamic batch-specific thresholds. Following the discussion, the team provisionally agreed to simplify the requirement to immediate mismatch alerting, with proactive file availability monitoring considered separately.
+
+Patrick will revise the Jira ticket and circulate the updated requirements for agreement. Therefore, the revised approach should be treated as **agreed in principle, pending formal confirmation**.&#x20;
+
+Pasted text.txt
+
+
+
+# **1. Key outcomes from the SPM meeting**
+
+| Ref | Discussion point                | Meeting outcome                                                                                      | Status                           |
+| --- | ------------------------------- | ---------------------------------------------------------------------------------------------------- | -------------------------------- |
+| M01 | Mismatch indicator              | SPM calculates the mismatch indicator during batch execution.                                        | Confirmed                        |
+| M02 | Input and output files          | Mismatch monitoring applies to both input and output files.                                          | Confirmed                        |
+| M03 | Immediate alerting              | Generate an alert when a BatchMetrics event reports a mismatch indicator of Y.                       | Agreed in principle              |
+| M04 | Number of days for alert        | No longer expected to be used as the immediate alert trigger.                                        | Pending design team confirmation |
+| M05 | Consecutive mismatch days       | Not required under the simplified alerting approach.                                                 | Pending revised AC               |
+| M06 | Monthly and six-monthly batches | Waiting another 29 or 190 days after detecting a mismatch may not provide operational value.         | Discussed and acknowledged       |
+| M07 | Proactive file monitoring       | Detect missing input files before batch execution.                                                   | Separate requirement             |
+| M08 | S3 monitoring                   | Potential S3 and Lambda-based solution discussed.                                                    | Requires architecture assessment |
+| M09 | Existing LMA ingestion          | Configured to collect logs from the designated central S3 bucket, not arbitrary application buckets. | Confirmed during discussion      |
+| M10 | P1/P2 priority                  | Whether batch priority should also determine alert priority.                                         | Deferred                         |
+| M11 | Jira acceptance criteria        | Patrick will revise the spike requirements and circulate them for agreement.                         | Pending                          |
+| M12 | Remaining questions             | SPM will review internally and provide further responses where required.                             | Pending                          |
+
+# **2. Original requirement versus revised requirement**
+
+| Component                             | Original requirement                  | Revised proposed requirement                   |
+| ------------------------------------- | ------------------------------------- | ---------------------------------------------- |
+| Mismatch indicator                    | Y                                     | Y                                              |
+| Alert threshold                       | Dynamic number of days                | Immediate mismatch detection                   |
+| Consecutive mismatch calculation      | Required                              | Not required                                   |
+| Historical data calculation           | Required                              | Not required for basic detection               |
+| Different batch execution frequencies | Complex handling required             | Same trigger regardless of execution frequency |
+| Threshold grouping                    | Assess 1, 8, 9, 29 and 190-day groups | Not required for basic detection               |
+| Persistent mismatch state index       | Potentially required                  | Not required for basic detection               |
+| ES\|QL                                | Potentially required                  | Not required for basic detection               |
+| Watcher                               | Alternative approach                  | Not required for basic detection               |
+| Kibana Query DSL                      | Limited for duration calculation      | Suitable for immediate mismatch detection      |
+| Priority handling                     | P1/P2                                 | Still requires clarification                   |
+| Proactive monitoring                  | Not clearly separated                 | Separate requirement                           |
+
+# **3. Revised alerting architecture**
+
+## **3.1 Reactive monitoring – Current requirement**
+
+**SPM Batch Execution**
+
+Batch processes expected input and output files
+
+**SPM File Count Validation**
+
+Expected files compared against actual files
+
+**Mismatch = N**
+
+No mismatch detected
+
+**Mismatch = Y**
+
+Missing input or output files
+
+**Existing LMA Ingestion**
+
+BatchMetrics → Filebeat / Logstash → Elasticsearch
+
+**Common Kibana Elasticsearch Query Rule**
+
+Evaluate mismatch indicator
+
+N – No new alert
+
+Y – Generate alert
+
+Proposed reactive monitoring architecture, pending revised Jira approval.
+
+## **3.2 Proactive monitoring – Future requirement**
+
+**Application S3 Buckets / File Sources**
+
+Expected input files
+
+**Proposed File Availability Monitoring**
+
+Scheduled Lambda or alternative mechanism
+
+**Expected File and Arrival Deadline Validation**
+
+Determine whether required files have arrived
+
+**Proactive Missing File Notification**
+
+Investigate before the scheduled batch execution
+
+Conceptual solution only. Requires separate requirements, architecture review, permissions and approval.
+
+The proactive solution should not be included in the current LMA implementation unless the revised Jira scope explicitly requires it.
+
+# **4. Impact on the original acceptance criteria**
+
+We should retain the original assessment in Confluence because it explains why the requirement was challenged and subsequently simplified.
+
+| Original acceptance criteria                          | Investigation finding following SPM discussion                                                                                                                                   | Revised applicability                                                             |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| AC1 – Assess consecutive mismatch days                | The mismatch indicator is generated during batch execution. Continuous mismatch duration cannot be reliably established between executions using the existing information alone. | No longer required under simplified approach                                      |
+| AC2 – Assess dynamic thresholds through a common rule | A common dynamic rule could be considered, but SPM provisionally agreed that alerting should occur immediately when Y is received.                                               | Simplified common rule recommended                                                |
+| AC3 – Assess grouping by thresholds                   | Five threshold groups and six threshold/priority combinations were identified.                                                                                                   | Threshold grouping no longer required                                             |
+| AC4 – Assess different execution frequencies          | Execution frequency affects historical duration calculations, particularly for monthly and six-monthly batches.                                                                  | Immediate detection removes the need for frequency-specific duration calculations |
+| AC5 – Identify additional SPM fields                  | Existing mismatch indicator is sufficient for basic reactive detection. Priority handling and proactive monitoring may require additional information.                           | Reduced source-data requirements                                                  |
+| AC6 – Recommended technical solution                  | Common state-based dynamic alerting was initially considered. Following the meeting, a standard Elasticsearch Query DSL rule is preferred.                                       | Recommendation revised                                                            |
+
+**Do not mark these acceptance criteria as removed or no longer applicable in Jira yourself.** Patrick has agreed to revise the ticket.
+
+# **5. Revised technical recommendation**
+
+Based on the meeting, the proposed alert query can be significantly simplified.
+
+### **Indicative Query DSL**
+
+```
+{
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "term": {
+            "event.dataset": "batch_metrics"
+          }
+        },
+        {
+          "term": {
+            "event.action": "batch_completed"
+          }
+        },
+        {
+          "term": {
+            "batch.mismatch_files_indicator": "Y"
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+The event filters should be validated against representative SPM mismatch logs to ensure all relevant mismatch events are covered.
+
+### **Proposed alert configuration**
+
+| Configuration                | Proposed value                                     |
+| ---------------------------- | -------------------------------------------------- |
+| Rule name                    | SPM Batch – File Mismatch                          |
+| Rule type                    | Elasticsearch Query                                |
+| Query language               | Query DSL                                          |
+| Non-LMA index                | `filebeat-non-*`                                   |
+| Com-LMA index                | `filebeat-*` with appropriate production filtering |
+| Alert condition              | `batch.mismatch_files_indicator = Y`               |
+| Aggregation                  | Count                                              |
+| Threshold                    | Greater than or equal to 1                         |
+| Grouping                     | `batch.name`                                       |
+| Lookback window              | 15 minutes initially                               |
+| Rule execution frequency     | Every 5 minutes initially                          |
+| Consecutive rule evaluations | 1                                                  |
+| Priority                     | Pending confirmation                               |
+| Notification frequency       | Pending confirmation                               |
+| Connector                    | Existing SPM connector, subject to compatibility   |
+
+The initial schedule and lookback are based on the existing production SPM alert configuration.
+
+Immediate alerting in this context means alerting on the next successful rule evaluation following ingestion, rather than waiting for the configured number of mismatch days.
+
+No alert has been created or tested under LMA-3756.
+
+# **6. What happens to the eight fields introduced under LMA-3799?**
+
+There is no need to revert the LMA-3799 changes.
+
+| Field                            | Usage under revised requirement                           |
+| -------------------------------- | --------------------------------------------------------- |
+| `batch.name`                     | Identify the affected batch and group alerts              |
+| `batch.run_date`                 | Provide execution date in alert details                   |
+| `batch.mismatch_files_indicator` | Primary alert trigger                                     |
+| `batch.no_of_days_for_alert`     | Retain as informational data, pending design confirmation |
+| `batch.expected_input_files`     | Notification and troubleshooting                          |
+| `batch.actual_input_files`       | Notification and troubleshooting                          |
+| `batch.expected_output_files`    | Notification and troubleshooting                          |
+| `batch.actual_output_files`      | Notification and troubleshooting                          |
+
+All eight fields remain useful for operational investigation even if the number of days is not used in the alert condition.
+
+**LMA-3799 should remain in Code Merge.** No additional ingestion changes have been identified from this meeting.
+
+# **7. Outstanding questions following the meeting**
+
+We can now reduce our original question list considerably.
+
+| Ref | Outstanding question                                                                              | Owner                       | Reason                                    |
+| --- | ------------------------------------------------------------------------------------------------- | --------------------------- | ----------------------------------------- |
+| Q01 | Confirm immediate alerting for all applicable Y events, irrespective of the configured threshold. | Patrick / BA / Design       | Formalise the revised requirement         |
+| Q02 | Should `no_of_days_for_alert` remain informational or have another alerting purpose?              | SPM / Design                | Confirm future use of the existing field  |
+| Q03 | Should P1/P2 batch classification determine incident priority?                                    | BA / SPM                    | Configure notification priority           |
+| Q04 | Should monitoring include only the supplied batch inventory or all batches reporting Y?           | BA / SPM                    | Confirm alerting scope                    |
+| Q05 | How should repeated Y events and batch reruns be handled?                                         | BA / SPM                    | Prevent unwanted duplicate incidents      |
+| Q06 | Should an N event recover an existing alert, or should recovery be managed operationally?         | BA / SPM                    | Define alert lifecycle                    |
+| Q07 | Can SPM provide representative sample events containing a Y indicator?                            | SPM                         | Support subsequent development validation |
+| Q08 | Should proactive file availability monitoring be raised as a separate epic or story?              | BA / Solutions Architecture | Separate scope and design assessment      |
+
+The remaining questions about calendar days, working days, consecutive mismatch duration, historical state and daily status updates can be deferred unless the design team reinstates the original threshold requirement.
+
+# **8. Meeting outcome – Confluence update**
+
+Add the following section to your existing Confluence document. This preserves the original investigation and records the reason for changing the recommendation.
+
+## SPM Technical Discussion – 11 December 2026
+
+A discussion was held with the SPM team and relevant stakeholders to clarify the alerting requirements and outstanding technical questions identified during the LMA-3756 investigation.
+
+### Findings
+
+The SPM team confirmed that the file mismatch indicator is calculated during batch execution by comparing the configured expected input and output files against the actual files received or generated.
+
+The discussion identified limitations with the original requirement to calculate consecutive mismatch days using the configured number of days for alerting.
+
+For batches executing monthly or six-monthly, delaying an alert by a further 29 or 190 days after a mismatch has already been identified may not provide operational value.
+
+Two separate monitoring requirements were identified:
+
+**Reactive Monitoring**
+
+Detect missing input or output files when the batch executes and generate an alert when the file mismatch indicator is set to Y.
+
+**Proactive Monitoring**
+
+Detect whether an expected input file has arrived before the scheduled batch execution, allowing operational teams to investigate and resolve missing-file issues before they affect batch processing.
+
+The stakeholders provisionally agreed to simplify the current alerting requirement to reactive monitoring using the mismatch indicator.
+
+Under this approach, the configured number of days for alerting would not be required as part of the immediate alert condition. Its future usage remains subject to confirmation with the SPM design team.
+
+### Revised Technical Recommendation
+
+A common Kibana Elasticsearch Query rule is recommended to evaluate the BatchMetrics mismatch indicator and generate an alert when a value of Y is received.
+
+This removes the need for complex consecutive mismatch calculations, threshold-based rule grouping and persistent mismatch state management for basic alert detection.
+
+The existing BatchMetrics fields introduced under LMA-3799 will be retained and can provide additional context in the alert notification.
+
+Priority classification, monitoring scope, duplicate notification handling and recovery behaviour remain subject to confirmation.
+
+### Proactive Monitoring
+
+Proactive file availability monitoring was discussed as a separate requirement.
+
+A potential approach using S3 file availability checks and AWS Lambda was identified. However, this would require additional investigation, identification of source file locations, expected arrival schedules, access permissions and Solutions Architecture involvement.
+
+Proactive monitoring is not included in the proposed reactive alerting implementation.
+
+### Agreed Next Steps
+
+- Patrick to revise LMA-3756 to reflect the simplified alerting requirement.
+- Circulate the revised requirements to the relevant stakeholders for review and agreement.
+- SPM to consult the design team regarding the future use of the number of days for alerting.
+- Confirm outstanding priority and notification requirements.
+- LMA to update the technical assessment against the revised acceptance criteria.
+- Consider proactive file availability monitoring through a separate requirement.
+
+The final technical recommendation will be aligned with the revised and agreed Jira acceptance criteria.
+
+# **9. Jira update – LMA-3756**
+
+You can update the Jira ticket now with the following comment.
+
+Had a discussion with the SPM team and relevant stakeholders to review the outstanding technical questions identified during the spike investigation.
+
+The discussion confirmed that the file mismatch indicator is calculated during batch execution based on expected and actual input/output files.
+
+Two separate requirements were identified: reactive file mismatch alerting following batch execution and proactive file availability monitoring before batch execution.
+
+The team provisionally agreed to simplify the current reactive alerting requirement to generate an alert when the mismatch indicator is received as Y, rather than calculating consecutive mismatch days against the configured threshold.
+
+Patrick will revise the spike requirements and circulate them for stakeholder agreement. The future use of the number of days for alerting will be confirmed with the SPM design team.
+
+The technical assessment and recommendation will be updated in line with the revised acceptance criteria. Proactive file availability monitoring will be considered separately.
+
+# **10. Stand-up update**
+
+I had a discussion with the SPM team regarding LMA-3756 to clarify the mismatch alerting requirements.
+
+During the discussion, we identified two separate requirements covering reactive mismatch alerting and proactive file availability monitoring.
+
+The current alerting requirement is being simplified to trigger an alert when the mismatch indicator is received as Y, without the need for consecutive mismatch day calculations.
+
+Patrick will update the Jira requirements and acceptance criteria. I will align the technical assessment and Confluence documentation with the revised requirements once confirmed.
+
+# **11. What you should do now**
+
+- Review original acceptance criteria.
+- Review additional BatchMetrics fields.
+- Review existing production alerts.
+- Assess dynamic threshold feasibility.
+- Assess grouping by thresholds.
+- Assess different batch execution frequencies.
+- Discuss technical limitations with SPM.
+- Identify simplified reactive alerting approach.
+- Add meeting findings to Confluence.
+- Update Jira with meeting outcome.
+- Receive revised acceptance criteria from Patrick.
+- Finalise technical recommendation.
+- Complete spike review.
+
+**My recommendation is not to rewrite the entire Confluence document or develop any alerts yet.** Add the meeting findings as a new section and retain the original assessment as evidence of the investigation.
+
+Once Patrick updates LMA-3756, we can produce the final, considerably shorter Confluence document aligned precisely with the revised acceptance criteria.
