@@ -1,0 +1,75 @@
+For your ScottishPower **2026 Year-End Performance Self-Evaluation**, I recommend highlighting your technical ownership as an Elastic SME, contributions to the Observability programme, operational improvements, stakeholder engagement and additional initiatives.
+
+As Workday has two separate questions, you can use the following answers directly. I have aligned them with your seven annual objectives and kept them specific to ScottishPower.
+
+## **Question 1**
+
+**State your goals, describe your contributions, and assess your performance against each as set at the start of the year.**
+
+Throughout 2026, I have contributed to the Monitoring and Observability programme as an Elastic SME, focusing on technical delivery, platform reliability, operational improvements and supporting business requirements across ScottishPower.
+
+**1. Observability COE Value Cases**
+
+I supported the delivery of observability use cases through Elastic dashboards, application monitoring, log and metric analysis, alerting and synthetic monitoring. I worked with application teams to understand their monitoring requirements, review technical solutions and identify opportunities to improve operational visibility. My focus has been on delivering practical and sustainable monitoring solutions that provide business value.
+
+**2. Observability Demand and Delivery Hopper**
+
+I supported Elastic-related demands by providing technical assessments, investigating requirements, recommending solutions and progressing technical activities. I contributed to discussions on implementation approaches, dependencies and technical challenges, supporting the wider Monitoring and Observability Operating Model.
+
+**3. Communication**
+
+I maintained a collaborative approach when working with internal teams, application owners, technical stakeholders and suppliers. I communicated technical findings, recommendations and challenges clearly through discussions, documentation and technical walkthroughs. I actively considered feedback from stakeholders and worked towards mutually agreed solutions.
+
+**4. Customer Centric**
+
+I applied my Elastic and observability experience to understand customer requirements and recommend appropriate monitoring solutions. I focused on improving monitoring coverage, dashboard usability, alert accuracy and troubleshooting capabilities to support application and operational teams.
+
+**5. Digital Transformation 2026 Roadmap and Objectives**
+
+I contributed towards the Digital Transformation objectives by supporting Elastic platform reliability, proactive monitoring, technical investigations and operational improvements. My activities supported the wider team objectives of improving service availability, reducing operational risks and enabling more effective incident identification and resolution.
+
+**6. Learning and Development**
+
+I continued to develop my technical knowledge in Elastic and observability through practical implementation, technical investigations, product documentation and self-directed learning. I also focused on mandatory compliance training and applying my learning to day-to-day responsibilities.
+
+**7. Upskilling on BMC Helix and NetScout**
+
+I recognise the importance of developing knowledge across the wider ScottishPower Observability stack, beyond my primary Elastic responsibilities. BMC Helix and NetScout remain areas for further hands-on development, particularly in cross-tool incident investigation and operational monitoring.
+
+**Overall Performance**
+
+I believe I have made a positive contribution towards the 2026 objectives through technical ownership, problem-solving, collaboration and continuous improvement. I have focused on delivering reliable monitoring solutions, improving operational readiness and supporting the wider Observability programme. I will continue to build on these contributions and further develop my cross-platform observability capabilities in 2027.
+
+## **Question 2**
+
+**Beyond your set goals, what additional achievements have you made this year?**
+
+In addition to my agreed annual objectives, I have taken the initiative to support several technical and operational improvements within the ScottishPower Monitoring and Observability environment.
+
+- Developed a comprehensive Elastic Cloud operational runbook covering platform architecture, routine health checks, incident troubleshooting, data ingestion, cluster management, backup and recovery, security and maintenance activities.
+- Contributed to standardising operational procedures and technical documentation to support knowledge sharing, operational handover and reduce dependency on individual technical resources.
+- Reviewed Elastic platform architecture and role-based access control approaches, supporting discussions around security, access management and operational governance.
+- Identified opportunities to improve existing dashboards, monitoring configurations and alerting mechanisms, including synthetic monitoring alert thresholds, maintenance-window suppression and notification content.
+- Provided technical expertise in investigating complex Elastic-related issues and identifying suitable solutions to support application and operational teams.
+- Explored additional observability capabilities, including API-based synthetic monitoring and authentication-based application health checks.
+- Supported wider technical discussions and roadmap planning by sharing recommendations based on my Elastic and observability experience.
+- Proactively identified opportunities for continuous improvement, focusing on platform reliability, monitoring effectiveness, operational efficiency and long-term maintainability.
+
+These additional contributions demonstrate my commitment to taking ownership beyond routine delivery activities, sharing technical knowledge and continuously improving the ScottishPower Observability platform.
+
+## **Before submitting**
+
+I recommend using these two answers, with the following figures added wherever you have confirmed evidence.
+
+| Performance measure      | Evidence to confirm                        |
+| ------------------------ | ------------------------------------------ |
+| COE value cases          | Number of use cases delivered              |
+| Demand Hopper            | Number of requests completed               |
+| Learning and development | Training hours against the 40-hour target  |
+| Mandatory training       | Completion status                          |
+| DT Roadmap               | Availability and incident KPI achievements |
+| BMC Helix and NetScout   | Practical exposure and training completed  |
+
+I have deliberately avoided claiming unverified KPI percentages or full completion of BMC Helix and NetScout upskilling.
+
+**Your strongest additional achievements to highlight are the Elastic Cloud operational runbook, technical ownership, proactive monitoring improvements, alert optimisation and platform governance contributions.** These demonstrate value beyond routine Elastic support responsibilities.
