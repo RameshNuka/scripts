@@ -1,0 +1,184 @@
+We have now identified a confirmed issue in Com-LMA PROD for LMA-3827. The MISP data streams exist, but the MISP transform has failed due to a destination index mapping conflict.
+1. Production investigation findings
+MISP backing indices shownGreen
+
+
+MISP transform healthFailed / Red
+
+
+Documents processed17,238
+
+
+Bulk indexing failures42
+
+
+
+Component	Result
+MISP Threat data stream	Exists
+MISP Threat Attributes data stream	Exists
+Latest indicator alias	Exists
+Transform state	Failed
+Last completed checkpoint	0
+Current ingestion	Not yet verified
+2. Confirmed error
+The transform is reporting the following mapping exception:
+DocumentParsingException:
+
+Object mapping for [misp.event.ThreatLevel]
+tried to parse field [ThreatLevel] as object,
+but found a concrete value.
+
+
+This means the destination index expects ThreatLevel to contain an object, but at least one document contains a scalar value instead.
+Expected object
+"ThreatLevel": {
+  "id": "1"
+}
+
+
+
+
+Example conflicting value
+"ThreatLevel": "1"
+
+
+
+
+
+Illustrative example. The actual conflicting document value still needs to be identified.
+3. Impact on Security monitoring
+MISP Threat Attributes source data stream
+Exists
+Current ingestion freshness to be verified
+Latest IOC transform
+Mapping conflict — Failed
+
+logs-ti_misp_latest.threat_attributes
+Potentially outdated indicators
+
+SOC indicator matching rules
+Potential monitoring gap if rules depend on this alias
+
+Elastic recommends using the latest indicator alias for MISP indicator matching rules. Therefore, this transform failure is directly relevant to LMA-3827. 
+
+Elastic integrations
+
+4. Next steps – Run these commands in PROD
+All the following commands are read-only.
+Step 4.1 – Get the transform configuration
+GET _transform/*misp*
+
+
+We need to identify:
+- Source index and query
+- Destination index
+- Transform configuration
+- Synchronisation field
+- Transform version and integration metadata
+Step 4.2 – Check the source mapping
+GET logs-ti_misp.threat_attributes-com/_mapping?filter_path=*.mappings.properties.misp.properties.event.properties.ThreatLevel
+
+
+Also check the Threat data stream:
+GET logs-ti_misp.threat-com/_mapping?filter_path=*.mappings.properties.misp.properties.event.properties.ThreatLevel
+
+
+Step 4.3 – Check the destination mapping
+GET logs-ti_misp_latest.threat_attributes/_mapping?filter_path=*.mappings.properties.misp.properties.event.properties.ThreatLevel
+
+
+We need to compare the source and destination mappings.
+Step 4.4 – Check the latest Threat Attributes ingestion
+GET logs-ti_misp.threat_attributes-com/_search
+{
+  "size": 1,
+  "track_total_hits": false,
+  "sort": [
+    {
+      "@timestamp": "desc"
+    }
+  ],
+  "_source": [
+    "@timestamp",
+    "event.ingested",
+    "data_stream.dataset",
+    "agent.name",
+    "misp.event.ThreatLevel"
+  ]
+}
+
+
+Step 4.5 – Check the latest Threat ingestion
+GET logs-ti_misp.threat-com/_search
+{
+  "size": 1,
+  "track_total_hits": false,
+  "sort": [
+    {
+      "@timestamp": "desc"
+    }
+  ],
+  "_source": [
+    "@timestamp",
+    "event.ingested",
+    "agent.name"
+  ]
+}
+
+
+Step 4.6 – Check the latest indicator alias
+GET logs-ti_misp_latest.threat_attributes/_count
+
+
+GET logs-ti_misp_latest.threat_attributes/_search
+{
+  "size": 1,
+  "track_total_hits": false,
+  "sort": [
+    {
+      "@timestamp": "desc"
+    }
+  ],
+  "_source": [
+    "@timestamp",
+    "event.ingested",
+    "threat.indicator.type",
+    "misp.event.ThreatLevel"
+  ]
+}
+
+
+Step 4.7 – Check MISP integration templates
+GET _index_template/*misp*?filter_path=index_templates.name,index_templates.index_template.version,index_templates.index_template.index_patterns,index_templates.index_template.composed_of
+
+
+This will help identify whether the integration templates and destination mappings are inconsistent.
+5. Issues identified so far
+Issue	Status
+Historical excessive agent memory consumption	Current status to be investigated
+Historical Threat Attributes cursor issue	Current status to be investigated
+Production transform mapping conflict	Confirmed
+Production transform failure	Confirmed
+Current MISP ingestion status	Pending validation
+SOC indicator freshness	Pending validation
+The transform mapping conflict is a different issue from the previously reported stuck cursor problem.
+6. Jira update – LMA-3827
+You can now add this comment:
+Initial investigation completed in Com-LMA PROD. Existing MISP Threat and Threat Attributes data streams and the latest indicator alias have been identified.
+
+The MISP latest IOC transform is currently in a failed state due to a destination index mapping conflict involving the misp.event.ThreatLevel field.
+
+Further investigation is underway to compare source and destination mappings, validate current ingestion and assess the impact on indicator matching rules. The findings will be raised with Elastic Support as part of the follow-up to case #02153461.
+
+7. Important – Do not make these changes yet
+- Do not reset or restart the failed transform.
+- Do not delete the destination index.
+- Do not delete historical MISP data streams.
+- Do not re-enable the MISP Threat stream.
+Resetting a transform can delete its destination index if the transform originally created it. 
+
+Elasticsearch API docs (v8)
+
+We should reproduce and validate the required fix in Non-LMA before making any production changes.
+
+For now, run the commands in section 4 and share the screenshots. These will help us establish whether we have only a transform failure or both an ingestion issue and a transform failure.
